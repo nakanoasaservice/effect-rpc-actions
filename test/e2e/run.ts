@@ -34,8 +34,14 @@ const targets: Record<"next" | "vinext", ReadonlyArray<Target>> = {
     {
       name: "next start",
       mode: "start",
-      // Also checks the types of the example against the packed declarations.
-      build: [[next, "build"]],
+      overlays: ["declarations"],
+      build: [
+        // Also checks the types of the example against the packed declarations.
+        [next, "build"],
+        // One program per entry, or an entry could name the types of another.
+        [tsc, "-p", "declarations/server.json"],
+        [tsc, "-p", "declarations/client-effect.json"],
+      ],
       serve: (port) => [next, "start", "-p", port],
     },
     {

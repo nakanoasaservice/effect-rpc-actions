@@ -5,6 +5,16 @@ import type { AnyContract, Payload, Success } from "./contract.ts";
 import { parseOptions, toInvalidInput, wireCodec } from "./wire.ts";
 import type { ActionError, ActionFn, Outcome, Wire } from "./wire.ts";
 
+// For apps with `declaration: true`. See `server.ts`.
+export type { Payload, Success } from "./contract.ts";
+export type {
+  ActionError,
+  ActionFn,
+  InvalidInput,
+  Outcome,
+  Wire,
+} from "./wire.ts";
+
 /** The call got no answer from the action. */
 export class ActionUnavailable extends Schema.TaggedError<ActionUnavailable>()(
   "ActionUnavailable",

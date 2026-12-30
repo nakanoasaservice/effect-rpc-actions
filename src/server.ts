@@ -30,6 +30,17 @@ import type {
   RestoredValues,
 } from "./wire.ts";
 
+// An app with `declaration: true` that exports an action needs a name for every
+// type in its signature, and can only take it from the entry it imports.
+export type {
+  ActionErrorEncoded,
+  ActionFn,
+  FormActionFn,
+  FormWire,
+  InputName,
+  Wire,
+} from "./wire.ts";
+
 // ---- Next.js features -------------------------------------------------------
 
 /** The action being run. `redirectOnSuccess` needs it. */
@@ -83,7 +94,7 @@ export const after = <A, E, R>(
 
 // ---- Types --------------------------------------------------------------------
 
-type Handler<R extends AnyContract, RR> = (
+export type Handler<R extends AnyContract, RR> = (
   payload: Payload<R>,
 ) => Effect.Effect<
   Success<R>,
@@ -105,7 +116,7 @@ type MissingServices<R extends AnyContract, RR> = Exclude<
  * `unknown` when the contract can be served as an action. Otherwise an object no
  * contract has, whose property name is the reason in the compiler's error.
  */
-type Servable<R extends AnyContract, RR> =
+export type Servable<R extends AnyContract, RR> =
   IsStream<R> extends true
     ? { "Server Actions cannot stream. Serve this contract over HTTP": never }
     : [ClientMiddleware<R>] extends [never]
