@@ -253,11 +253,13 @@ export const checkBehavior = async (
   page = await open({ user: "alice" });
   await page.route("**/*", (route) => {
     const headers = route.request().headers();
-    const action = headers["next-action"];
-    if (action === undefined) return route.continue();
-    // An ID the server does not know, as after a new deployment.
-    const unknown = action.replace(/.{8}$/, "00000000");
-    return route.continue({ headers: { ...headers, "next-action": unknown } });
+    // Next.js uses the first header, vinext the second.
+    for (const name of ["next-action", "x-rsc-action"]) {
+      // An ID the server does not know, as after a new deployment.
+      const unknown = headers[name]?.replace(/.{8}$/, "00000000");
+      if (unknown !== undefined) headers[name] = unknown;
+    }
+    return route.continue({ headers });
   });
   await page.click("#ok");
   check(
@@ -267,13 +269,39 @@ export const checkBehavior = async (
   );
 
   page = await open({ user: "alice" });
-  await page.context().setOffline(true);
+  // Not `setOffline`: a request on an open connection can still get through.
+  await page.route("**/*", (route) => route.abort("internetdisconnected"));
   await page.click("#ok");
   check(
     "offline: network",
     await textOf(page, "#out", /./),
     'ok:"unavailable: network"',
   );
+};
+
+/**
+ * The first requests arrive together, before the layers are built. On Cloudflare
+ * Workers this used to hang them, or answer with the headers of another user.
+ */
+export const checkConcurrency = async (
+  app: RunningApp,
+  { check }: Report,
+): Promise<void> => {
+  const users = Array.from({ length: 20 }, (_, id) => `user=${id}`);
+  for (const services of ["runtime", "layer"]) {
+    const answers = await Promise.all(
+      users.map(async (cookie) => {
+        const url = `${app.url}/api/whoami?services=${services}`;
+        const response = await fetch(url, { headers: { cookie } });
+        return response.ok ? response.json() : response.status;
+      }),
+    );
+    check(
+      `20 requests at once with a ${services}: each is itself`,
+      answers.join(),
+      users.join(),
+    );
+  }
 };
 
 /** An edit to a layer must reach the actions without a restart. */
@@ -298,25 +326,27 @@ export const checkLayerReload = async (
   check("dev: an edited layer takes effect", out, "limit:30");
 };
 
-/** The JavaScript of each page, and whether Effect is in it. */
+/** The JavaScript each page loads, and whether Effect is in it. */
 export const checkClientSize = async (
+  browser: Browser,
   app: RunningApp,
   { check, info }: Report,
 ): Promise<void> => {
   const measure = async (path: string) => {
-    const html = await (await fetch(app.url + path)).text();
-    const sources = new Set(
-      Array.from(html.matchAll(/<script[^>]+src="([^"]+)"/g), (m) => m[1]!),
-    );
-    const scripts = await Promise.all(
-      Array.from(sources, async (src) =>
-        (await fetch(new URL(src, app.url))).text(),
-      ),
-    );
+    const page = await browser.newPage();
+    const scripts: Array<Promise<string>> = [];
+    page.on("response", (response) => {
+      if (response.request().resourceType() === "script") {
+        scripts.push(response.text());
+      }
+    });
+    await page.goto(app.url + path, { waitUntil: "networkidle" });
+    const sources = await Promise.all(scripts);
+    await page.close();
     return {
-      gzip: scripts.reduce((sum, js) => sum + gzipSync(js).length, 0),
+      gzip: sources.reduce((sum, js) => sum + gzipSync(js).length, 0),
       // Type IDs are strings, so they survive minification.
-      hasEffect: scripts.some((js) => js.includes("~effect/")),
+      hasEffect: sources.some((js) => js.includes("~effect/")),
     };
   };
   const [none, light, effect] = await Promise.all([

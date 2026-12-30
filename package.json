@@ -8,7 +8,8 @@
     "nextjs",
     "react",
     "rpc",
-    "server-actions"
+    "server-actions",
+    "vinext"
   ],
   "homepage": "https://github.com/nakanoasaservice/effect-rpc-actions#readme",
   "bugs": {
@@ -68,6 +69,11 @@
     "effect": "^4.2.0",
     "next": "^16.1.0",
     "react": "^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "next": {
+      "optional": true
+    }
   },
   "devEngines": {
     "runtime": {

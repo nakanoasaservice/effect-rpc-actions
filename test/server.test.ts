@@ -331,6 +331,90 @@ describe("formAction with restore", () => {
   });
 });
 
+describe("make with a layer", () => {
+  /** A connection that logs its life, and refuses work once closed. */
+  class Connection extends Context.Service<
+    Connection,
+    { readonly query: (sql: string) => Effect.Effect<void> }
+  >()("test/Connection") {}
+  const setup = () => {
+    const log: Array<string> = [];
+    let opened = 0;
+    const layer = Layer.effect(
+      Connection,
+      Effect.gen(function* () {
+        const id = ++opened;
+        let open = true;
+        log.push(`open ${id}`);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            open = false;
+            log.push(`close ${id}`);
+          }),
+        );
+        return {
+          query: (sql) =>
+            Effect.sync(() => log.push(open ? `${sql} ${id}` : `LOST ${sql}`)),
+        };
+      }),
+    );
+    return { log, server: ActionServer.make(layer) };
+  };
+  const Ping = Rpc.make("Ping");
+  const query = (sql: string) => Connection.use((db) => db.query(sql));
+
+  test("builds the services for each action, and releases them", async () => {
+    const { log, server } = setup();
+    const ping = server.action(Ping, () => query("select"));
+    await ping();
+    await ping();
+    expect(log).toEqual([
+      "open 1",
+      "select 1",
+      "close 1",
+      "open 2",
+      "select 2",
+      "close 2",
+    ]);
+  });
+
+  test("releases them after a defect too", async () => {
+    const { log, server } = setup();
+    const boom = server.action(Ping, () => Effect.die("bug"));
+    await expect(boom()).rejects.toBe("bug");
+    expect(log).toEqual(["open 1", "close 1"]);
+  });
+
+  test("keeps them open for after(), even a nested or failing one", async () => {
+    const { log, server } = setup();
+    const ping = server.action(Ping, () =>
+      ActionServer.after(
+        Effect.gen(function* () {
+          yield* query("outer");
+          yield* ActionServer.after(
+            Effect.andThen(query("inner"), Effect.fail("no")),
+          );
+        }),
+      ),
+    );
+    await ping();
+    expect(log).toEqual(["open 1"]);
+    await afterTasks[0]?.();
+    expect(log).toEqual(["open 1", "outer 1"]);
+    await expect(afterTasks[1]?.()).rejects.toBe("no");
+    expect(log).toEqual(["open 1", "outer 1", "inner 1", "close 1"]);
+  });
+
+  test("a layer that fails to build is a defect", async () => {
+    const broken = ActionServer.make(
+      Layer.effect(Connection, Effect.fail("no connection")),
+    );
+    await expect(broken.action(Ping, () => Effect.void)()).rejects.toBe(
+      "no connection",
+    );
+  });
+});
+
 // Effect v3 had releases that lost AsyncLocalStorage under concurrency. Next.js
 // keeps the request in one, so mixing them up would leak data between users.
 test("500 concurrent requests keep their own request context", async () => {
@@ -375,4 +459,20 @@ test("500 concurrent requests keep their own request context", async () => {
   );
   expect(wires.every((wire) => wire._tag === "Success")).toBe(true);
   expect(Object.fromEntries(wrong)).toEqual({});
+});
+
+// The first requests all wait for the layers. Whoever builds them must not lend
+// its request to the others.
+test("requests that wait for the layers keep their own request context", async () => {
+  class Slow extends Context.Service<Slow, object>()("test/Slow") {}
+  const cold = ActionServer.make(
+    ManagedRuntime.make(Layer.effect(Slow, Effect.as(Effect.sleep(20), {}))),
+  );
+  const whoami = cold.action(
+    Rpc.make("WhoAmI", { success: Schema.UndefinedOr(Schema.String) }),
+    () => Effect.sync(() => request.getStore()?.user),
+  );
+  const users = Array.from({ length: 20 }, (_, id) => String(id));
+  const wires = await Promise.all(users.map((user) => as(user, whoami)));
+  expect(wires).toEqual(users.map((value) => ({ _tag: "Success", value })));
 });

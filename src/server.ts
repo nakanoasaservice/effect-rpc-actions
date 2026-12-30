@@ -1,6 +1,6 @@
 import "server-only";
 import { Cause, Context, Effect, Exit, Schema } from "effect";
-import type { ManagedRuntime, Scope } from "effect";
+import type { Scope } from "effect";
 import { Headers } from "effect/http";
 import { headers as nextHeaders } from "next/headers";
 import { redirect, unstable_rethrow as rethrow } from "next/navigation";
@@ -19,6 +19,8 @@ import type {
   Success,
   SuccessEncoded,
 } from "./contract.ts";
+import { sessions } from "./services.ts";
+import type { Services, Session } from "./services.ts";
 import { parseOptions, toInvalidInput, wireCodec } from "./wire.ts";
 import type {
   ActionErrorEncoded,
@@ -33,7 +35,10 @@ import type {
 /** The action being run. `redirectOnSuccess` needs it. */
 export class ActionRequest extends Context.Service<
   ActionRequest,
-  { redirectTo: string | undefined }
+  {
+    redirectTo: string | undefined;
+    readonly hold: Session<never, never>["hold"];
+  }
 >()("@nakanoaas/effect-rpc-actions/ActionRequest") {}
 
 /**
@@ -60,12 +65,20 @@ export const after = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<void, never, Exclude<R, Scope.Scope>> =>
   Effect.contextWith((context: Context.Context<Exclude<R, Scope.Scope>>) =>
-    Effect.sync(() =>
-      // The action's own scope is closed by the time this runs.
-      nextAfter(() =>
-        Effect.runPromiseWith(context)(Effect.asVoid(Effect.scoped(effect))),
-      ),
-    ),
+    Effect.sync(() => {
+      let release = async () => {};
+      nextAfter(async () => {
+        try {
+          // The action's own scope is closed by the time this runs.
+          await Effect.runPromiseWith(context)(Effect.scoped(effect));
+        } finally {
+          await release();
+        }
+      });
+      // Only once Next.js has accepted the task, or nothing would release it.
+      release =
+        Context.getOrUndefined(context, ActionRequest)?.hold() ?? release;
+    }),
   );
 
 // ---- Types --------------------------------------------------------------------
@@ -100,7 +113,7 @@ type Servable<R extends AnyContract, RR> =
         ? [MissingServices<R, RR>] extends [never]
           ? unknown
           : {
-              "Services missing from the ManagedRuntime": MissingServices<
+              "Services missing from the runtime or layer": MissingServices<
                 R,
                 RR
               >;
@@ -142,10 +155,16 @@ export interface FormOptions<Name extends string> {
 
 // ---- Implementation -------------------------------------------------------------
 
-/** Serves contracts as Server Actions that run on `runtime`. */
-export const make = <RR, ER>(
-  runtime: ManagedRuntime.ManagedRuntime<RR, ER>,
-): ActionServer<RR> => {
+/**
+ * Serves contracts as Server Actions.
+ *
+ * Give it a `ManagedRuntime` to share the services between actions, or a `Layer`
+ * to build them for each one. On Cloudflare Workers, use a `Layer`: requests
+ * there cannot share connections, or wait for each other.
+ */
+export const make = <RR, ER>(services: Services<RR, ER>): ActionServer<RR> => {
+  const openSession = sessions(services);
+
   const serve = <R extends AnyContract>(
     contract: R,
     handler: Handler<R, RR>,
@@ -160,7 +179,11 @@ export const make = <RR, ER>(
 
     return async (input: unknown) => {
       const headers = Headers.fromInput(await nextHeaders());
-      const request: ActionRequest["Service"] = { redirectTo: undefined };
+      const session = openSession();
+      const request: ActionRequest["Service"] = {
+        redirectTo: undefined,
+        hold: session.hold,
+      };
 
       const program = Effect.gen(function* () {
         // Decode first, but fail inside the middleware. An unauthenticated caller
@@ -190,7 +213,7 @@ export const make = <RR, ER>(
         Effect.provideService(ActionRequest, request),
       );
 
-      const exit = await runtime.runPromiseExit(program);
+      const exit = await session.run(program);
       if (Exit.isSuccess(exit)) {
         if (exit.value._tag === "Success" && request.redirectTo !== undefined) {
           redirect(request.redirectTo);

@@ -23,6 +23,7 @@ Serve `effect/rpc` contracts as Next.js Server Actions. This library owns only t
 - `vp check` (format, lint, types). `test/types.ts` holds the type-level tests.
 - `vp test run`
 - `node test/e2e/run.ts` packs the tarball, installs it in a copy of `examples/next-app`, and drives it with Google Chrome under `next start` and `next dev`. To try other versions: `E2E_VERSIONS="next@16.1.0 effect@4.2.0" node test/e2e/run.ts`.
+- `E2E_FRAMEWORK=vinext node test/e2e/run.ts` does the same with vinext, on Node.js and in the local Cloudflare Workers runtime. The versions are in `test/e2e/overlays/*/package.json`. Update them by hand.
 
 After changing any `uses:` in a workflow, run `gh actions-lock` (extension `github/gh-actions-lock`) and commit `actions.lock`.
 

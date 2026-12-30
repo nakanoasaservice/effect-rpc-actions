@@ -38,7 +38,7 @@ jobs:
         run: vp test run
 
   # Installs the packed tarball in the example, then drives it with Chrome under
-  # `next start` and `next dev`. It also fails when Effect gets into the page of
+  # production and development servers. It also fails when Effect gets into the page of
   # the light client.
   e2e:
     name: e2e (${{ matrix.name }})
@@ -48,11 +48,17 @@ jobs:
       matrix:
         include:
           - name: current
+            framework: next
             versions: ""
           # Next.js 16.0 cannot compile a handler written inside `server.action(…)`,
           # so the oldest is 16.1, with the TypeScript of its time.
           - name: oldest
+            framework: next
             versions: "next@16.1.0 effect@4.2.0 @effect/atom-react@4.2.0 typescript@5.9.3"
+          # On Node.js, and on Cloudflare Workers in the local runtime.
+          - name: vinext
+            framework: vinext
+            versions: ""
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -69,6 +75,7 @@ jobs:
       - name: Run end-to-end tests
         run: node test/e2e/run.ts
         env:
+          E2E_FRAMEWORK: ${{ matrix.framework }}
           E2E_VERSIONS: ${{ matrix.versions }}
 
   # Fails when actions.lock is out of sync with the workflows, or a locked pin no

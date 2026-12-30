@@ -1,0 +1,6 @@
+{
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.2.3",
+    "cf": "1.4.0"
+  }
+}

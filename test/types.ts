@@ -17,6 +17,7 @@ import type { Unsafe } from "../src/client.ts";
 import type { ActionFn, InvalidInput } from "../src/index.ts";
 import * as ActionServer from "../src/server.ts";
 import {
+  AuthLive,
   CreateTodo,
   CurrentUser,
   DeleteTodo,
@@ -63,6 +64,13 @@ server.action(DeleteTodo, () => Effect.fail(new Oops()));
 const bare = ActionServer.make(ManagedRuntime.make(Layer.empty));
 // @ts-expect-error
 bare.action(DeleteTodo, () => Effect.void);
+
+// The same goes for a layer.
+// @ts-expect-error
+ActionServer.make(TodoRepo.layer).action(DeleteTodo, () => Effect.void);
+export const fromLayer = ActionServer.make(
+  Layer.mergeAll(TodoRepo.layer, AuthLive),
+).action(DeleteTodo, ({ id }) => TodoRepo.use((repo) => repo.remove("a", id)));
 
 // 4. An action cannot be paired with another contract.
 // @ts-expect-error

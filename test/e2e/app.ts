@@ -1,25 +1,31 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
-export const run = (cwd: string, command: string, ...args: Array<string>) =>
-  execFileSync(command, args, { cwd, stdio: ["ignore", "pipe", "inherit"] })
-    .toString()
-    .trim();
+export const run = (
+  cwd: string,
+  command: string,
+  args: ReadonlyArray<string>,
+): Promise<unknown> => promisify(execFile)(command, args, { cwd });
 
 /**
  * Installs the packed tarball in a copy of the example, outside the workspace.
  * What runs is then what npm would serve, not `src/`.
+ *
+ * Each overlay is a folder of `overlays/` to put on top of the example.
  */
-export const installExample = (): string => {
+export const installExample = async (
+  overlays: ReadonlyArray<string>,
+): Promise<string> => {
   const dir = mkdtempSync(join(tmpdir(), "effect-rpc-actions-"));
   const tarball = join(dir, "package.tgz");
-  run(root, "pnpm", "pack", "--out", tarball);
+  await run(root, "pnpm", ["pack", "--out", tarball]);
 
   const app = join(dir, "app");
   cpSync(join(root, "examples/next-app"), app, {
@@ -27,12 +33,30 @@ export const installExample = (): string => {
     filter: (path) =>
       !path.endsWith(`${sep}node_modules`) && !path.endsWith(`${sep}.next`),
   });
-  // Brings the version catalog that the example's package.json refers to.
-  cpSync(join(root, "pnpm-workspace.yaml"), join(app, "pnpm-workspace.yaml"));
 
   const manifest = join(app, "package.json");
   const pkg = JSON.parse(readFileSync(manifest, "utf8"));
   pkg.dependencies["@nakanoaas/effect-rpc-actions"] = `file:${tarball}`;
+
+  // Brings the version catalog that the example's package.json refers to.
+  let workspace = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
+  for (const overlay of overlays) {
+    const files = join(root, "test/e2e/overlays", overlay);
+    cpSync(files, app, { recursive: true });
+    const extra = JSON.parse(readFileSync(join(files, "package.json"), "utf8"));
+    Object.assign(pkg.dependencies, extra.dependencies);
+    Object.assign(pkg.devDependencies, extra.devDependencies);
+  }
+  if ("vinext" in pkg.dependencies) {
+    // vinext takes the place of `next`, so nothing may depend on it.
+    delete pkg.dependencies.next;
+    // This repository replaces Vite with Vite+. An app would not.
+    workspace = workspace
+      .replace(/^overrides:\n(?: .*\n)+/m, "")
+      .replace("allowBuilds:", "allowBuilds:\n  workerd: true");
+  }
+  writeFileSync(join(app, "pnpm-workspace.yaml"), workspace);
+
   // For example "next@16.1.0 effect@4.2.0", to test other supported versions.
   for (const spec of process.env["E2E_VERSIONS"]?.match(/\S+/g) ?? []) {
     const at = spec.lastIndexOf("@");
@@ -42,7 +66,7 @@ export const installExample = (): string => {
     group[name] = spec.slice(at + 1);
   }
   writeFileSync(manifest, JSON.stringify(pkg, null, 2));
-  run(app, "pnpm", "install", "--no-frozen-lockfile");
+  await run(app, "pnpm", ["install", "--no-frozen-lockfile"]);
   return app;
 };
 
@@ -63,41 +87,36 @@ export interface RunningApp {
   readonly stop: () => Promise<void>;
 }
 
-/** Runs `next start` or `next dev`, and waits until it answers. */
+/** Runs a server in the app's folder, and waits until it answers. */
 export const startApp = async (
   app: string,
-  mode: "start" | "dev",
-  ...flags: Array<string>
+  command: (port: string) => ReadonlyArray<string>,
 ): Promise<RunningApp> => {
-  const port = await freePort();
+  const port = String(await freePort());
   const url = `http://localhost:${port}`;
-  const server = spawn(
-    process.execPath,
-    ["node_modules/next/dist/bin/next", mode, "-p", String(port), ...flags],
-    { cwd: app, stdio: ["ignore", "pipe", "pipe"] },
-  );
+  const server = spawn(process.execPath, command(port), {
+    cwd: app,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   let output = "";
   server.stdout.on("data", (chunk) => (output += chunk));
   server.stderr.on("data", (chunk) => (output += chunk));
   const exited = new Promise<void>((resolve) => server.once("exit", resolve));
+  const stop = async () => {
+    server.kill();
+    // A server stuck in a loop never sees the first signal.
+    const force = setTimeout(() => server.kill("SIGKILL"), 5_000);
+    await exited;
+    clearTimeout(force);
+  };
 
   const deadline = Date.now() + 60_000;
   while (!(await fetch(`${url}/result`).catch(() => undefined))?.ok) {
     if (server.exitCode !== null || Date.now() > deadline) {
-      server.kill();
-      throw new Error(`next ${mode} did not start:\n${output}`);
+      await stop();
+      throw new Error(`The server did not start:\n${output}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  return {
-    url,
-    output: () => output,
-    stop: async () => {
-      server.kill();
-      // A server stuck in a loop never sees the first signal.
-      const force = setTimeout(() => server.kill("SIGKILL"), 5_000);
-      await exited;
-      clearTimeout(force);
-    },
-  };
+  return { url, output: () => output, stop };
 };

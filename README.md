@@ -27,7 +27,7 @@ switch (result.error._tag) {
 npm install @nakanoaas/effect-rpc-actions effect
 ```
 
-It needs Next.js 16.1 or a later 16.x with the App Router, React 19, and Effect 4.2 or a later 4.x.
+It needs Next.js 16.1 or a later 16.x with the App Router, React 19, and Effect 4.2 or a later 4.x. It also runs on [vinext](https://vinext.dev), [on Node.js and on Cloudflare Workers](#vinext-and-cloudflare-workers).
 
 ## Quick start
 
@@ -335,13 +335,30 @@ This sends Effect to the browser, about 110 KB in all with `@effect/atom-react` 
 
 A handler that uses no Next.js features is not tied to Server Actions. Pass it to `RpcGroup.toLayer`, then test it with `RpcTest`, or serve it over HTTP with `RpcServer.layerHttp`.
 
+## vinext and Cloudflare Workers
+
+[vinext](https://vinext.dev) runs Next.js applications on Vite. Everything on this page works there too, and the `next` package does not need to be installed.
+
+**On Cloudflare Workers, give `make` a layer, not a runtime:**
+
+```ts
+// lib/runtime.ts
+export const server = ActionServer.make(TodoRepo.layer);
+```
+
+The layer is then built for each action, and released once the action and its `after` effects are done.
+
+A `ManagedRuntime` builds its layers once and shares them between requests. Workers does not allow a request to use a connection that another request opened, and a request that waits for another one is canceled. Sharing works only for services that hold nothing of the kind, such as a wrapper around a D1 or KV binding, whose layer builds without waiting.
+
+A layer works on any platform. It suits services that are cheap to build. For a connection pool on a Node.js server, use a runtime.
+
 ## Limits
 
 - **`effect/rpc` is marked unstable.** A minor release of Effect may change it. This library reads it in a single file, to keep up quickly.
 - **Actions run one at a time.** Next.js sends the actions of a page in sequence, so `Promise.all` does not run them in parallel. Serve the contract over HTTP for that, and for streaming: `stream: true` does not compile here.
 - **The Effect client is heavy**, as measured above. The light client is the default for that reason.
 - **Middleware with `requiredForClient: true`** does not compile. Actions have no client side for it to run on.
-- **Not tested on Cloudflare Workers**, where requests cannot share connections the way a `ManagedRuntime` does.
+- **On Cloudflare Workers, requests cannot share a `ManagedRuntime`** that holds connections or locks. [Use a layer](#vinext-and-cloudflare-workers). This was tested with vinext in the local Workers runtime, not with OpenNext.
 
 ## License
 
