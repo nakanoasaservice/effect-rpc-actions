@@ -10,6 +10,7 @@ import {
 import { Rpc, RpcMiddleware } from "effect/rpc";
 import { notFound, redirect } from "next/navigation";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import { fieldErrors } from "../src/client.ts";
 import * as ActionServer from "../src/server.ts";
 import {
   CreateTodo,
@@ -275,6 +276,38 @@ describe("formAction", () => {
     const wire = await as("alice", () => call(forged, "not a form"));
     expect(wire).toMatchObject({ error: { _tag: "InvalidInput" }, values: {} });
   });
+});
+
+// What the README says about messages and text.
+test("formAction reports the contract's own messages, by field", async () => {
+  const Join = Rpc.make("Join", {
+    payload: {
+      title: Schema.Trim.check(
+        Schema.isMinLength(3, { message: "At least 3 characters" }),
+      ),
+      format: Schema.Literals(["online", "onsite"]).pipe(
+        Schema.annotateKey({ messageMissingKey: "Choose a format" }),
+      ),
+      topics: Schema.Array(Schema.Literals(["effect", "react"])),
+    },
+    success: Schema.String,
+  });
+  const join = server.formAction(Join, ({ title }) => Effect.succeed(title));
+  const invalid = await join(
+    null,
+    formData({ title: "  ab  ", "topics[0]": "effect", "topics[1]": "vue" }),
+  );
+  if (invalid._tag !== "Failure") throw new Error("expected a failure");
+  expect(fieldErrors(invalid.error)).toEqual({
+    title: ["At least 3 characters"],
+    format: ["Choose a format"],
+    "topics.1": [expect.any(String)],
+  });
+  const valid = await join(
+    null,
+    formData({ title: "  abc  ", format: "online", "topics[]": "react" }),
+  );
+  expect(valid).toEqual({ _tag: "Success", value: "abc" });
 });
 
 describe("formAction with restore", () => {
