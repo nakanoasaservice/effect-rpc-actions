@@ -29,6 +29,8 @@ After changing any `uses:` in a workflow, run `gh actions-lock` (extension `gith
 
 `vite-plus` in `package.json` and the `vite` override in `pnpm-workspace.yaml` move together. Update both by hand.
 
+The local Workers runtime is more forgiving than the real one. After changing how services are built or shared, send concurrent first requests to a real deployment too.
+
 ## Releases
 
 Do not publish, push release tags, or change repository visibility unless asked.

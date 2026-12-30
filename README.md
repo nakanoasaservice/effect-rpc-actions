@@ -348,7 +348,12 @@ export const server = ActionServer.make(TodoRepo.layer);
 
 The layer is then built for each action, and released once the action and its `after` effects are done.
 
-A `ManagedRuntime` builds its layers once and shares them between requests. Workers does not allow a request to use a connection that another request opened, and a request that waits for another one is canceled. Sharing works only for services that hold nothing of the kind, such as a wrapper around a D1 or KV binding, whose layer builds without waiting.
+A `ManagedRuntime` builds its layers once and shares them between requests. On Workers that fails in ways you will not see on your machine:
+
+- A request cannot use a connection that another request opened, or wait for a lock that another one holds.
+- If the visitor whose request builds the layers leaves before they are ready, later requests to the same instance fail as well.
+
+Sharing is safe when the layers build without waiting for anything and hold no connection or lock, such as a wrapper around a D1 or KV binding.
 
 A layer works on any platform. It suits services that are cheap to build. For a connection pool on a Node.js server, use a runtime.
 
@@ -358,7 +363,7 @@ A layer works on any platform. It suits services that are cheap to build. For a 
 - **Actions run one at a time.** Next.js sends the actions of a page in sequence, so `Promise.all` does not run them in parallel. Serve the contract over HTTP for that, and for streaming: `stream: true` does not compile here.
 - **The Effect client is heavy**, as measured above. The light client is the default for that reason.
 - **Middleware with `requiredForClient: true`** does not compile. Actions have no client side for it to run on.
-- **On Cloudflare Workers, requests cannot share a `ManagedRuntime`** that holds connections or locks. [Use a layer](#vinext-and-cloudflare-workers). This was tested with vinext in the local Workers runtime, not with OpenNext.
+- **On Cloudflare Workers, a `ManagedRuntime` is not safe to share** unless its layers are trivial. [Use a layer](#vinext-and-cloudflare-workers). This was tested with vinext, not with OpenNext.
 
 ## License
 

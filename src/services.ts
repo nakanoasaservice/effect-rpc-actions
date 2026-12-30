@@ -29,12 +29,23 @@ export const sessions = <R, E>(
 const shared = <R, E>(
   runtime: ManagedRuntime.ManagedRuntime<R, E>,
 ): (() => Session<R, E>) => {
+  let built = false;
   const session: Session<R, E> = {
     run: async (effect) => {
-      // Every request must wait for the layers by itself, before its fiber
-      // starts. On Cloudflare Workers, a fiber woken by the request that built
-      // them goes on as that request, with the headers of another user.
-      await runtime.context();
+      // The first requests wait for the same layers. Two things about Cloudflare
+      // Workers matter here. A fiber woken by another request goes on as that
+      // request, with its headers, so wait before the fiber starts. And a request
+      // with nothing pending of its own is canceled, so keep a timer meanwhile.
+      // It also ends the wait if the request that was building them is gone.
+      if (!built) {
+        const timer = setTimeout(() => {}, 10_000);
+        try {
+          await runtime.context();
+          built = true;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       return runtime.runPromiseExit(effect);
     },
     // The runtime outlives every action.
