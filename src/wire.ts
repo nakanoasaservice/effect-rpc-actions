@@ -106,19 +106,29 @@ export type RestoredValues<Name extends string> = {
     : string;
 };
 
-/** The result of a form action. A failure also has the values to restore. */
-export type FormWire<R extends AnyContract, Name extends string = never> =
+/** The state of a form. A failure also has the values to restore. */
+export type StateWire<R extends AnyContract, Name extends string = never> =
   | Extract<Wire<R>, { readonly _tag: "Success" }>
   | (Extract<Wire<R>, { readonly _tag: "Failure" }> & {
       readonly values: RestoredValues<Name>;
     });
 
-/** A Server Action for `useActionState` and `<form action>`. */
-export interface FormActionFn<
+/** A Server Action for `useActionState`. */
+export interface StateActionFn<
   R extends AnyContract,
   Name extends string = never,
 > {
-  (prev: FormWire<R, Name> | null, form: FormData): Promise<FormWire<R, Name>>;
+  (
+    prev: StateWire<R, Name> | null,
+    form: FormData,
+  ): Promise<StateWire<R, Name>>;
+  /** Never set. It keeps an action from being paired with another contract. */
+  readonly "~rpc"?: (_: R) => R;
+}
+
+/** A Server Action for `<form action>` and `<button formAction>`. */
+export interface FormActionFn<R extends AnyContract> {
+  (form: FormData): Promise<void>;
   /** Never set. It keeps an action from being paired with another contract. */
   readonly "~rpc"?: (_: R) => R;
 }

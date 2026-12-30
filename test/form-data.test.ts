@@ -2,7 +2,7 @@ import { Effect, Exit, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
 
 /**
- * How `formAction` reads a form. The README's advice on checkboxes and multiple
+ * How `formAction` and `stateAction` read a form. The README's advice on checkboxes and multiple
  * selections rests on this table, so a change in Effect should fail here first.
  */
 const decode = (

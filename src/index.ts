@@ -2,7 +2,8 @@ export { InvalidInput } from "./wire.ts";
 export type {
   ActionFn,
   FormActionFn,
-  FormWire,
   Outcome,
+  StateActionFn,
+  StateWire,
   Wire,
 } from "./wire.ts";

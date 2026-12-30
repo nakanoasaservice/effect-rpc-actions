@@ -2,14 +2,18 @@
 // their types, when `/server` is the only entry it imports.
 import { Effect } from "effect";
 import { CreateTodo } from "../app/contracts.ts";
+import { SignOut } from "../app/sign-out/contracts.ts";
 import { server } from "../lib/runtime.ts";
 
 export const action = server.action;
 export const formAction = server.formAction;
+export const stateAction = server.stateAction;
 
 export const create = action(CreateTodo, () => Effect.never);
 
-export const createForm = formAction(CreateTodo, () => Effect.never, {
+export const signOut = formAction(SignOut, () => Effect.void);
+
+export const createForm = stateAction(CreateTodo, () => Effect.never, {
   restore: ["title"],
 });
 

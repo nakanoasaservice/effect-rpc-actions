@@ -217,13 +217,19 @@ A page does not notice a change by itself. Call `revalidatePath` in the handler,
 
 ## Forms
 
-`formAction` serves a contract for `useActionState`. The form also works before JavaScript loads, or without it. Use `action` for calls from your own code, such as an event handler.
+Three functions serve a contract. Choose by where the action goes:
 
-A button in each row of a list can be a small form too. Make the row a component with its own `useActionState`.
+| Function      | Goes into                                | When                             |
+| ------------- | ---------------------------------------- | -------------------------------- |
+| `stateAction` | `useActionState`                         | The form shows errors or results |
+| `formAction`  | `<form action>` or `<button formAction>` | There is nothing to show         |
+| `action`      | Your own code, such as an event handler  | There is no form                 |
+
+Both kinds of form also work before JavaScript loads, or without it. Most forms can fail, so most need `stateAction`:
 
 ```ts
 // app/sign-up/actions.ts
-export const signUp = server.formAction(SignUp, handler, {
+export const signUp = server.stateAction(SignUp, handler, {
   restore: ["name", "plan", "topics[]"],
 });
 ```
@@ -277,9 +283,30 @@ export function SignUpForm() {
 }
 ```
 
+A button in each row of a list can be a small form too. Make the row a component with its own `useActionState`.
+
+### Forms without a result
+
+`formAction` suits a form that has nothing to show, such as a sign-out button. The form can be in a Server Component:
+
+```ts
+// app/sign-out/actions.ts
+export const signOut = server.formAction(SignOut, () =>
+  Effect.andThen(endSession, redirectOnSuccess("/")),
+);
+```
+
+```tsx
+<form action={signOut}>
+  <button>Sign out</button>
+</form>
+```
+
+The result is dropped, so a contract with an `error` or a `success` does not compile here, nor does one whose middleware has an error. Use `stateAction` for those. Input that does not match the contract throws, and the nearest `error.tsx` is shown.
+
 ### Keeping what the user typed
 
-React clears a form after every action. `restore` names the inputs whose text a failure sends back in `values`. Nothing else is sent, so a password stays out unless you name it. The names are checked against the contract.
+React clears a form after every action. The `restore` option of `stateAction` names the inputs whose text a failure sends back in `values`. Nothing else is sent, so a password stays out unless you name it. The names are checked against the contract.
 
 `values` has the same names. One that ends in `[]` holds a list. The others hold text, so a checked box is `values?.done === "true"`. In a form that edits something, fall back to what is saved: `defaultValue={values?.title ?? todo.title}`.
 

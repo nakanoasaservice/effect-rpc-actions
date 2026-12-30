@@ -23,7 +23,7 @@ export const createTodo = server.action(
   }),
 );
 
-export const createTodoForm = server.formAction(
+export const createTodoForm = server.stateAction(
   CreateTodo,
   Effect.fn(function* ({ title }) {
     return yield* (yield* TodoRepo).create(title);

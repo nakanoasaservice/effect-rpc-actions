@@ -12,6 +12,7 @@ import {
   Scope,
 } from "effect";
 import { Rpc, RpcMiddleware } from "effect/rpc";
+import { useActionState, type ComponentProps } from "react";
 import * as ActionClient from "../src/client-effect.ts";
 import type { Unsafe } from "../src/client.ts";
 import type { ActionFn, InvalidInput } from "../src/index.ts";
@@ -176,7 +177,7 @@ const afterScoped = () =>
     ),
   );
 
-// 13. A form action returns the inputs it was told to restore, and only those.
+// 13. A state action returns the inputs it was told to restore, and only those.
 const SignUp = Rpc.make("SignUp", {
   payload: {
     name: Schema.String,
@@ -185,7 +186,7 @@ const SignUp = Rpc.make("SignUp", {
     address: Schema.Struct({ city: Schema.String }),
   },
 });
-export const signUp = server.formAction(SignUp, () => Effect.void, {
+export const signUp = server.stateAction(SignUp, () => Effect.void, {
   restore: ["name", "topics[]", "address[city]"],
 });
 type SignUpFailure = Extract<
@@ -201,15 +202,15 @@ export const restored: Equals<
   }
 > = true;
 // @ts-expect-error: not a field of the contract
-server.formAction(SignUp, () => Effect.void, { restore: ["nmae"] });
-const signUpPlain = server.formAction(SignUp, () => Effect.void);
+server.stateAction(SignUp, () => Effect.void, { restore: ["nmae"] });
+const signUpPlain = server.stateAction(SignUp, () => Effect.void);
 type PlainFailure = Extract<
   Awaited<ReturnType<typeof signUpPlain>>,
   { _tag: "Failure" }
 >;
 export const restoredNothing: Equals<keyof PlainFailure["values"], never> =
   true;
-// The Effect client accepts the state of a form action.
+// The Effect client accepts the state of a form.
 declare const signUpState: Awaited<ReturnType<typeof signUp>> | null;
 export const decoded = () => ActionClient.decode(SignUp, signUpState);
 
@@ -217,8 +218,36 @@ export const decoded = () => ActionClient.decode(SignUp, signUpState);
 const Rename = Rpc.make("Rename", {
   payload: { id: Schema.Int, title: Schema.String },
 });
-const rename = server.formAction(Rename, () => Effect.void);
+const rename = server.stateAction(Rename, () => Effect.void);
 // @ts-expect-error
 rename.bind(null, 42);
 // @ts-expect-error
 rename.bind(null, "42");
+
+// 15. A form action goes straight into a form, so nothing may be lost there.
+const Refresh = Rpc.make("Refresh", { payload: { id: Schema.Int } });
+export const refresh = server.formAction(Refresh, () => Effect.void);
+type FormAction = NonNullable<ComponentProps<"form">["action"]>;
+export const inForm = refresh satisfies FormAction;
+// @ts-expect-error: it is not for `useActionState`
+export const notState = () => useActionState(refresh, null);
+// @ts-expect-error
+refresh.bind(null, 42);
+
+type FormRefusal<R extends Rpc.Any> = Exclude<
+  keyof Parameters<typeof server.formAction<R>>[0],
+  keyof R
+>;
+type DropsResult =
+  "formAction drops the result. Use stateAction for a contract with an error or a success value";
+export const formSuccess: Equals<
+  FormRefusal<typeof Nullable>,
+  DropsResult
+> = true;
+const Failing = Rpc.make("Failing", { error: TodoLimitReached });
+export const formError: Equals<FormRefusal<typeof Failing>, DropsResult> = true;
+// The error of its middleware counts too.
+export const formMiddlewareError: Equals<
+  FormRefusal<typeof DeleteTodo>,
+  DropsResult
+> = true;

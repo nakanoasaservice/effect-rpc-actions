@@ -11,6 +11,7 @@ import type {
   AnyContract,
   ClientMiddleware,
   ContractError,
+  ContractErrorEncoded,
   IsStream,
   Payload,
   PayloadEncoded,
@@ -28,6 +29,7 @@ import type {
   FormActionFn,
   InputName,
   RestoredValues,
+  StateActionFn,
 } from "./wire.ts";
 
 // An app with `declaration: true` that exports an action needs a name for every
@@ -36,8 +38,9 @@ export type {
   ActionErrorEncoded,
   ActionFn,
   FormActionFn,
-  FormWire,
   InputName,
+  StateActionFn,
+  StateWire,
   Wire,
 } from "./wire.ts";
 
@@ -134,6 +137,21 @@ export type Servable<R extends AnyContract, RR> =
           "Client middleware (requiredForClient) is not supported": ClientMiddleware<R>;
         };
 
+/**
+ * `unknown` when nothing is lost by dropping the contract's result. Otherwise
+ * the reason, as in `Servable`.
+ */
+export type NoResult<R extends AnyContract> = [
+  ContractErrorEncoded<R>,
+  SuccessEncoded<R>,
+] extends [never, void]
+  ? unknown
+  : {
+      "formAction drops the result. Use stateAction for a contract with an error or a success value":
+        | ContractErrorEncoded<R>
+        | SuccessEncoded<R>;
+    };
+
 export interface ActionServer<RR> {
   /** Serves a contract as an action called with `await action(input)`. */
   readonly action: <R extends AnyContract>(
@@ -141,20 +159,30 @@ export interface ActionServer<RR> {
     handler: Handler<R, RR>,
   ) => ActionFn<R>;
   /**
-   * Serves a contract as an action for `useActionState` and `<form action>`. It
-   * works without JavaScript in the browser.
+   * Serves a contract as an action for `<form action>` and `<button formAction>`.
+   *
+   * Nothing can show its result, so the contract may have neither an error nor a
+   * success value. Input that does not match the contract throws.
    */
-  readonly formAction: <
+  readonly formAction: <R extends AnyContract>(
+    contract: R & Servable<R, RR> & NoResult<R>,
+    handler: Handler<R, RR>,
+  ) => FormActionFn<R>;
+  /**
+   * Serves a contract as an action for `useActionState`, so the form can show
+   * the result. It works without JavaScript in the browser.
+   */
+  readonly stateAction: <
     R extends AnyContract,
     const Name extends InputName<R> = never,
   >(
     contract: R & Servable<R, RR>,
     handler: Handler<R, RR>,
-    options?: FormOptions<Name>,
-  ) => FormActionFn<R, Name>;
+    options?: StateActionOptions<Name>,
+  ) => StateActionFn<R, Name>;
 }
 
-export interface FormOptions<Name extends string> {
+export interface StateActionOptions<Name extends string> {
   /**
    * The inputs whose submitted text a failure sends back, so the form can keep
    * what the user typed. React clears a form after every action.
@@ -246,14 +274,21 @@ export const make = <RR, ER>(services: Services<RR, ER>): ActionServer<RR> => {
       const run = serve(contract, handler, schemasOf(contract).payload);
       return async (input) => run(input);
     },
-    formAction: (contract, handler, options) => {
-      const run = serve(
-        contract,
-        handler,
-        Schema.fromFormData(
-          Schema.toCodecStringTree(schemasOf(contract).payload),
-        ),
-      );
+    formAction: (contract, handler) => {
+      const run = serve(contract, handler, formCodec(contract));
+      return async (form) => {
+        const wire = await run(form);
+        // The form and the contract disagree, or someone edited the form. There
+        // is no one to tell, so it goes to the log and the nearest `error.tsx`.
+        if (wire._tag === "Failure") {
+          throw new Error(
+            `The form does not match the contract "${schemasOf(contract).tag}": ${JSON.stringify(wire.error)}`,
+          );
+        }
+      };
+    },
+    stateAction: (contract, handler, options) => {
+      const run = serve(contract, handler, formCodec(contract));
       // The previous state comes from the client. Nothing here may trust it.
       return async (_prev, form) => {
         const wire = await run(form);
@@ -264,6 +299,9 @@ export const make = <RR, ER>(services: Services<RR, ER>): ActionServer<RR> => {
     },
   };
 };
+
+const formCodec = (contract: AnyContract) =>
+  Schema.fromFormData(Schema.toCodecStringTree(schemasOf(contract).payload));
 
 const submitted = <Name extends string>(
   form: unknown,

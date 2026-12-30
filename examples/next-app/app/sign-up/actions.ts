@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { server } from "../../lib/runtime.ts";
 import { SignUp } from "./contracts.ts";
 
-export const signUp = server.formAction(
+export const signUp = server.stateAction(
   SignUp,
   ({ name, plan, topics, newsletter }) =>
     Effect.succeed([name, plan, topics.join("+"), newsletter].join()),
