@@ -8,6 +8,7 @@ import {
   CreateTodo,
   CurrentUser,
   DeleteTodo,
+  RenameTodo,
   SignUp,
 } from "../lib/contracts.ts";
 import { log, server, TodoRepo } from "../lib/runtime.ts";
@@ -39,6 +40,14 @@ export const signUp = server.formAction(
     Effect.succeed([name, plan, topics.join("+"), newsletter].join()),
   // Sent back when the form has a problem. The password is not.
   { restore: ["name", "plan", "topics[]", "newsletter"] },
+);
+
+// The form sends `id` in a hidden input, which anyone can edit. A real handler
+// checks that the user may rename this todo.
+export const renameTodo = server.formAction(
+  RenameTodo,
+  ({ id, title }) => Effect.succeed(`${typeof id}:${id}:${title}`),
+  { restore: ["title"] },
 );
 
 export const deleteAndRedirect = server.action(DeleteTodo, ({ id }) =>

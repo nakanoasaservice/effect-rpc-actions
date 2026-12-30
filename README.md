@@ -27,7 +27,7 @@ switch (result.error._tag) {
 npm install @nakanoaas/effect-rpc-actions effect
 ```
 
-It needs Next.js 16 with the App Router, React 19 and Effect 4.
+It needs Next.js 16.1 or a later 16.x with the App Router, React 19, and Effect 4.2 or a later 4.x.
 
 ## Quick start
 
@@ -229,6 +229,22 @@ payload: {
 }
 ```
 
+### Values the user does not type
+
+Send an ID, or anything else the form knows already, in a hidden input. The contract gives it its type, like any other field, and it works without JavaScript.
+
+```tsx
+<form action={action}>
+  <input type="hidden" name="id" value={todo.id} />
+  <input name="title" defaultValue={todo.title} />
+  <button>Rename</button>
+</form>
+```
+
+Anyone can edit a hidden input, so check in the handler that the user may change that record.
+
+`action.bind(null, todo.id)` does not compile. Everything an action takes is in its contract, and a bound argument is not.
+
 ## Authentication
 
 Use `RpcMiddleware`. It gets the request's headers, and can provide a service to the handler.
@@ -325,7 +341,6 @@ A handler that uses no Next.js features is not tied to Server Actions. Pass it t
 - **Actions run one at a time.** Next.js sends the actions of a page in sequence, so `Promise.all` does not run them in parallel. Serve the contract over HTTP for that, and for streaming: `stream: true` does not compile here.
 - **The Effect client is heavy**, as measured above. The light client is the default for that reason.
 - **Middleware with `requiredForClient: true`** does not compile. Actions have no client side for it to run on.
-- **Next.js 16.0 does not work.** Its compiler rejects a handler written inside `server.action(…)`. Use 16.1 or later.
 - **Not tested on Cloudflare Workers**, where requests cannot share connections the way a `ManagedRuntime` does.
 
 ## License

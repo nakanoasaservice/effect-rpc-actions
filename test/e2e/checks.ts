@@ -198,6 +198,31 @@ export const checkBehavior = async (
     );
   }
 
+  for (const javaScriptEnabled of [true, false]) {
+    const label = javaScriptEnabled
+      ? "hidden input"
+      : "hidden input without JavaScript";
+    page = await open({ path: "/rename", context: { javaScriptEnabled } });
+    await submit(page, "x");
+    check(
+      `${label}: only the title is invalid`,
+      await textOf(page, "#out", /./),
+      "invalid:title",
+    );
+    check(
+      `${label}: the title is restored`,
+      await page.inputValue("[name=title]"),
+      "x",
+    );
+    // The second submit shows that the hidden value survived the reset.
+    await submit(page, "hello");
+    check(
+      `${label}: arrives with its type`,
+      await textOf(page, "#out", /ok/),
+      "ok:number:42:hello",
+    );
+  }
+
   page = await open({ user: "carol", path: "/plain" });
   await page.click("#ng");
   check(

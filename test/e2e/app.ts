@@ -33,7 +33,7 @@ export const installExample = (): string => {
   const manifest = join(app, "package.json");
   const pkg = JSON.parse(readFileSync(manifest, "utf8"));
   pkg.dependencies["@nakanoaas/effect-rpc-actions"] = `file:${tarball}`;
-  // For example "next@16.0.0 effect@4.2.0", to test other supported versions.
+  // For example "next@16.1.0 effect@4.2.0", to test other supported versions.
   for (const spec of process.env["E2E_VERSIONS"]?.match(/\S+/g) ?? []) {
     const at = spec.lastIndexOf("@");
     const name = spec.slice(0, at);

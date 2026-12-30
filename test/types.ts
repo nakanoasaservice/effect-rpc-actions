@@ -204,3 +204,13 @@ export const restoredNothing: Equals<keyof PlainFailure["values"], never> =
 // The Effect client accepts the state of a form action.
 declare const signUpState: Awaited<ReturnType<typeof signUp>> | null;
 export const decoded = () => ActionClient.decode(SignUp, signUpState);
+
+// 14. `bind` is refused. Its argument would arrive as the previous state.
+const Rename = Rpc.make("Rename", {
+  payload: { id: Schema.Int, title: Schema.String },
+});
+const rename = server.formAction(Rename, () => Effect.void);
+// @ts-expect-error
+rename.bind(null, 42);
+// @ts-expect-error
+rename.bind(null, "42");
