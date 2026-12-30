@@ -1,0 +1,252 @@
+import "server-only";
+import { Cause, Context, Effect, Exit, Schema } from "effect";
+import type { ManagedRuntime, Scope } from "effect";
+import { Headers } from "effect/http";
+import { headers as nextHeaders } from "next/headers";
+import { redirect, unstable_rethrow as rethrow } from "next/navigation";
+import { after as nextAfter } from "next/server";
+import type { Unsafe } from "./client.ts";
+import { applyMiddleware, schemasOf } from "./contract.ts";
+import type {
+  AnyContract,
+  ClientMiddleware,
+  ContractError,
+  IsStream,
+  Payload,
+  PayloadEncoded,
+  Provided,
+  Required,
+  Success,
+  SuccessEncoded,
+} from "./contract.ts";
+import { parseOptions, toInvalidInput, wireCodec } from "./wire.ts";
+import type {
+  ActionErrorEncoded,
+  ActionFn,
+  FormActionFn,
+  InputName,
+  RestoredValues,
+} from "./wire.ts";
+
+// ---- Next.js features -------------------------------------------------------
+
+/** The action being run. `redirectOnSuccess` needs it. */
+export class ActionRequest extends Context.Service<
+  ActionRequest,
+  { redirectTo: string | undefined }
+>()("@nakanoaas/effect-rpc-actions/ActionRequest") {}
+
+/**
+ * Redirects once the handler has succeeded.
+ *
+ * This only records the URL. The handler runs to its end, so a surrounding
+ * transaction commits. `redirect()` from `next/navigation` throws instead, which
+ * rolls the transaction back.
+ */
+export const redirectOnSuccess = (
+  url: string,
+): Effect.Effect<void, never, ActionRequest> =>
+  ActionRequest.use((request) =>
+    Effect.sync(() => {
+      request.redirectTo = url;
+    }),
+  );
+
+/**
+ * Runs an effect after the response has been sent, with the services of the
+ * caller. Next.js reports its failures, as it does for its own `after`.
+ */
+export const after = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<void, never, Exclude<R, Scope.Scope>> =>
+  Effect.contextWith((context: Context.Context<Exclude<R, Scope.Scope>>) =>
+    Effect.sync(() =>
+      // The action's own scope is closed by the time this runs.
+      nextAfter(() =>
+        Effect.runPromiseWith(context)(Effect.asVoid(Effect.scoped(effect))),
+      ),
+    ),
+  );
+
+// ---- Types --------------------------------------------------------------------
+
+type Handler<R extends AnyContract, RR> = (
+  payload: Payload<R>,
+) => Effect.Effect<
+  Success<R>,
+  ContractError<R>,
+  RR | Provided<R> | ActionRequest | Scope.Scope
+>;
+
+type NotSerializable<R extends AnyContract> =
+  | Unsafe<PayloadEncoded<R>>
+  | Unsafe<SuccessEncoded<R>>
+  | Unsafe<ActionErrorEncoded<R>>;
+
+type MissingServices<R extends AnyContract, RR> = Exclude<
+  Required<R>,
+  RR | ActionRequest
+>;
+
+/**
+ * `unknown` when the contract can be served as an action. Otherwise an object no
+ * contract has, whose property name is the reason in the compiler's error.
+ */
+type Servable<R extends AnyContract, RR> =
+  IsStream<R> extends true
+    ? { "Server Actions cannot stream. Serve this contract over HTTP": never }
+    : [ClientMiddleware<R>] extends [never]
+      ? [NotSerializable<R>] extends [never]
+        ? [MissingServices<R, RR>] extends [never]
+          ? unknown
+          : {
+              "Services missing from the ManagedRuntime": MissingServices<
+                R,
+                RR
+              >;
+            }
+        : { "React cannot serialize this Encoded type": NotSerializable<R> }
+      : {
+          "Client middleware (requiredForClient) is not supported": ClientMiddleware<R>;
+        };
+
+export interface ActionServer<RR> {
+  /** Serves a contract as an action called with `await action(input)`. */
+  readonly action: <R extends AnyContract>(
+    contract: R & Servable<R, RR>,
+    handler: Handler<R, RR>,
+  ) => ActionFn<R>;
+  /**
+   * Serves a contract as an action for `useActionState` and `<form action>`. It
+   * works without JavaScript in the browser.
+   */
+  readonly formAction: <
+    R extends AnyContract,
+    const Name extends InputName<R> = never,
+  >(
+    contract: R & Servable<R, RR>,
+    handler: Handler<R, RR>,
+    options?: FormOptions<Name>,
+  ) => FormActionFn<R, Name>;
+}
+
+export interface FormOptions<Name extends string> {
+  /**
+   * The inputs whose submitted text a failure sends back, so the form can keep
+   * what the user typed. React clears a form after every action.
+   *
+   * Only the inputs named here are sent. Leave out passwords and other secrets.
+   */
+  readonly restore?: ReadonlyArray<Name>;
+}
+
+// ---- Implementation -------------------------------------------------------------
+
+/** Serves contracts as Server Actions that run on `runtime`. */
+export const make = <RR, ER>(
+  runtime: ManagedRuntime.ManagedRuntime<RR, ER>,
+): ActionServer<RR> => {
+  const serve = <R extends AnyContract>(
+    contract: R,
+    handler: Handler<R, RR>,
+    payloadCodec: Schema.Top,
+  ) => {
+    const encodeWire = Schema.encodeUnknownEffect(wireCodec(contract));
+    const decodePayload = Schema.decodeUnknownEffect(
+      payloadCodec,
+      parseOptions,
+    );
+    const spanName = `Action.${schemasOf(contract).tag}`;
+
+    return async (input: unknown) => {
+      const headers = Headers.fromInput(await nextHeaders());
+      const request: ActionRequest["Service"] = { redirectTo: undefined };
+
+      const program = Effect.gen(function* () {
+        // Decode first, but fail inside the middleware. An unauthenticated caller
+        // gets the middleware's error, and learns nothing about the schema.
+        const payload = yield* Effect.exit(
+          Effect.mapError(decodePayload(input), toInvalidInput),
+        );
+        const outcome = yield* applyMiddleware(
+          contract,
+          Exit.isSuccess(payload)
+            ? Effect.suspend(() => handler(payload.value as Payload<R>))
+            : payload,
+          {
+            headers,
+            payload: Exit.isSuccess(payload) ? payload.value : undefined,
+          },
+        ).pipe(
+          Effect.match({
+            onSuccess: (value) => ({ _tag: "Success" as const, value }),
+            onFailure: (error) => ({ _tag: "Failure" as const, error }),
+          }),
+        );
+        return yield* Effect.orDie(encodeWire(outcome));
+      }).pipe(
+        Effect.scoped,
+        Effect.withSpan(spanName, { kind: "server" }),
+        Effect.provideService(ActionRequest, request),
+      );
+
+      const exit = await runtime.runPromiseExit(program);
+      if (Exit.isSuccess(exit)) {
+        if (exit.value._tag === "Success" && request.redirectTo !== undefined) {
+          redirect(request.redirectTo);
+        }
+        return exit.value;
+      }
+      // `redirect()` and `notFound()` arrive as defects. Next.js needs them back
+      // as they were thrown.
+      for (const reason of exit.cause.reasons) {
+        if (Cause.isDieReason(reason)) rethrow(reason.defect);
+      }
+      // A bug. Next.js logs it, and in production sends only a digest.
+      throw Cause.squash(exit.cause);
+    };
+  };
+
+  return {
+    action: (contract, handler) => {
+      const run = serve(contract, handler, schemasOf(contract).payload);
+      return async (input) => run(input);
+    },
+    formAction: (contract, handler, options) => {
+      const run = serve(
+        contract,
+        handler,
+        Schema.fromFormData(
+          Schema.toCodecStringTree(schemasOf(contract).payload),
+        ),
+      );
+      // The previous state comes from the client. Nothing here may trust it.
+      return async (_prev, form) => {
+        const wire = await run(form);
+        return wire._tag === "Success"
+          ? wire
+          : { ...wire, values: submitted(form, options?.restore ?? []) };
+      };
+    },
+  };
+};
+
+const submitted = <Name extends string>(
+  form: unknown,
+  names: ReadonlyArray<Name>,
+): RestoredValues<Name> => {
+  const values: Record<string, string | ReadonlyArray<string>> = {};
+  // The declared type is a promise only the browser made.
+  if (form instanceof FormData) {
+    for (const name of names) {
+      // Files cannot be put back into an input.
+      const texts = form
+        .getAll(name)
+        .filter((value) => typeof value === "string");
+      if (name.endsWith("[]")) values[name] = texts;
+      else if (texts[0] !== undefined) values[name] = texts[0];
+    }
+  }
+  // `Name` is only known to the caller; the loop above builds this shape.
+  return values as RestoredValues<Name>;
+};

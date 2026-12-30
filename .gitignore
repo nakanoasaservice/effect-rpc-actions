@@ -1,0 +1,9 @@
+node_modules/
+.next/
+dist/
+.vite/
+*.tgz
+*.tsbuildinfo
+next-env.d.ts
+server.log
+package-lock.json

@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1.23.2
+        with:
+          cache: true
+
+      - name: Verify declared Node.js runtime
+        run: node -e 'const expected = require("./package.json").devEngines.runtime.version; if (process.versions.node !== expected) throw new Error(`Expected Node ${expected}, got ${process.version}`)'
+
+      # The example imports the built package, so build before checking types.
+      - name: Build
+        run: vp pack
+
+      - name: Check formatting, lint and types
+        run: vp check
+
+      - name: Run tests
+        run: vp test run
+
+  # Installs the packed tarball in the example, then drives it with Chrome under
+  # `next start` and `next dev`. It also fails when Effect gets into the page of
+  # the light client.
+  e2e:
+    name: e2e (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: current
+            versions: ""
+          # Next.js 16.0 cannot compile a handler written inside `server.action(…)`,
+          # so the oldest is 16.1, with the TypeScript of its time.
+          - name: oldest
+            versions: "next@16.1.0 effect@4.2.0 @effect/atom-react@4.2.0 typescript@5.9.3"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1.23.2
+        with:
+          cache: true
+
+      - name: Build
+        run: vp pack
+
+      - name: Run end-to-end tests
+        run: node test/e2e/run.ts
+        env:
+          E2E_VERSIONS: ${{ matrix.versions }}
+
+  # Fails when actions.lock is out of sync with the workflows, or a locked pin no
+  # longer verifies upstream.
+  actions-lock:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: gh extension install github/gh-actions-lock
+      - run: gh actions-lock --verify
+
+  # The single required status check.
+  check:
+    needs: [test, e2e, actions-lock]
+    if: always()
+    runs-on: ubuntu-slim
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || exit 1
+          done

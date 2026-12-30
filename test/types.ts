@@ -1,0 +1,206 @@
+/**
+ * Type-level tests. Nothing here runs: `vp check` fails when a
+ * `@ts-expect-error` no longer has an error to expect.
+ */
+import {
+  Context,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Schema,
+  Scope,
+} from "effect";
+import { Rpc, RpcMiddleware } from "effect/rpc";
+import * as ActionClient from "../src/client-effect.ts";
+import type { Unsafe } from "../src/client.ts";
+import type { ActionFn, InvalidInput } from "../src/index.ts";
+import * as ActionServer from "../src/server.ts";
+import {
+  CreateTodo,
+  CurrentUser,
+  DeleteTodo,
+  server,
+  Todo,
+  TodoLimitReached,
+  TodoRepo,
+  Unauthorized,
+} from "./fixtures.ts";
+
+type Equals<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : false;
+
+/** The reason `server.action` gives for refusing a contract. */
+type Refusal<R extends Rpc.Any> = Exclude<
+  keyof Parameters<typeof server.action<R>>[0],
+  keyof R
+>;
+
+class Mailer extends Context.Service<Mailer, { send: Effect.Effect<void> }>()(
+  "test/Mailer",
+) {}
+class Oops {
+  readonly _tag = "Oops";
+}
+
+export const ok = server.action(DeleteTodo, ({ id }) =>
+  Effect.flatMap(CurrentUser, (user) =>
+    TodoRepo.use((repo) => repo.remove(user.id, id)),
+  ),
+);
+
+// 1. A handler cannot use a service the runtime does not have.
+// @ts-expect-error
+server.action(DeleteTodo, () => Mailer.use((mailer) => mailer.send));
+
+// 2. A handler cannot fail with an error the contract does not declare.
+// @ts-expect-error
+server.action(DeleteTodo, () => Effect.fail(new Oops()));
+
+// 3. The runtime must implement the contract's middleware.
+const bare = ActionServer.make(ManagedRuntime.make(Layer.empty));
+// @ts-expect-error
+bare.action(DeleteTodo, () => Effect.void);
+
+// 4. An action cannot be paired with another contract.
+// @ts-expect-error
+ActionClient.make(CreateTodo, ok);
+
+// 5. The Effect client's error type lists every failure.
+declare const createTodo: ActionFn<typeof CreateTodo>;
+export const create = ActionClient.make(CreateTodo, createTodo);
+type Created = ReturnType<typeof create>;
+export const clientError: Equals<
+  Effect.Error<Created>,
+  | Unauthorized
+  | TodoLimitReached
+  | InvalidInput
+  | ActionClient.ActionUnavailable
+> = true;
+export const clientSuccess: Equals<Effect.Success<Created>, Todo> = true;
+
+// 6. The light client reads typed fields without decoding.
+type CreatedWire = Awaited<ReturnType<typeof createTodo>>;
+type WireValue = Extract<CreatedWire, { _tag: "Success" }>["value"];
+type WireError = Extract<CreatedWire, { _tag: "Failure" }>["error"];
+export const wireDate: Equals<WireValue["createdAt"], Date> = true;
+export const wireTags: Equals<
+  WireError["_tag"],
+  "InvalidInput" | "TodoLimitReached" | "Unauthorized"
+> = true;
+export const wireMax: Equals<
+  Extract<WireError, { _tag: "TodoLimitReached" }>["max"],
+  number
+> = true;
+
+// 7. A contract React cannot serialize is refused where it is served.
+const Unserializable = Rpc.make("Unserializable", {
+  success: Schema.Option(Schema.String),
+});
+// @ts-expect-error
+server.action(Unserializable, () => Effect.succeed(Option.some("x")));
+export const unserializable: Equals<
+  Refusal<typeof Unserializable>,
+  "React cannot serialize this Encoded type"
+> = true;
+
+const Nullable = Rpc.make("Nullable", {
+  success: Schema.OptionFromNullOr(Schema.String),
+});
+export const nullable = server.action(Nullable, () =>
+  Effect.succeed(Option.some("x")),
+);
+
+// 8. A streaming contract is refused, and the reason says so.
+const Watch = Rpc.make("Watch", { success: Schema.String, stream: true });
+export const streaming: Equals<
+  Refusal<typeof Watch>,
+  "Server Actions cannot stream. Serve this contract over HTTP"
+> = true;
+
+// 9. So is middleware that must also run in the client.
+class Signed extends RpcMiddleware.Service<Signed>()("test/Signed", {
+  requiredForClient: true,
+}) {}
+const SignedCall = Rpc.make("SignedCall").middleware(Signed);
+export const clientMiddleware: Equals<
+  Refusal<typeof SignedCall>,
+  "Client middleware (requiredForClient) is not supported"
+> = true;
+
+// 10. Recursive data is checked without the compiler giving up.
+interface Comment {
+  readonly text: string;
+  readonly replies: ReadonlyArray<Comment>;
+}
+interface BadComment {
+  readonly render: () => string;
+  readonly replies: ReadonlyArray<BadComment>;
+}
+export const recursive: Equals<Unsafe<Comment>, never> = true;
+export const recursiveBad: Equals<Unsafe<BadComment>, () => string> = true;
+const Comment = Schema.Struct({
+  text: Schema.String,
+  replies: Schema.Array(Schema.suspend((): Schema.Codec<Comment> => Comment)),
+});
+export const comments = server.action(
+  Rpc.make("Comments", { success: Comment }),
+  () => Effect.succeed({ text: "a", replies: [] }),
+);
+
+// 11. A contract without a payload is called without arguments.
+const SignOut = Rpc.make("SignOut");
+export const signOut = server.action(SignOut, () => Effect.void);
+export const signedOut = () => signOut();
+
+// 12. `after` runs in a scope of its own, not in the action's.
+export const afterScope: Equals<
+  Effect.Services<ReturnType<typeof afterScoped>>,
+  Mailer
+> = true;
+const afterScoped = () =>
+  ActionServer.after(
+    Effect.andThen(
+      Scope.Scope,
+      Mailer.use((mailer) => mailer.send),
+    ),
+  );
+
+// 13. A form action returns the inputs it was told to restore, and only those.
+const SignUp = Rpc.make("SignUp", {
+  payload: {
+    name: Schema.String,
+    password: Schema.String,
+    topics: Schema.Array(Schema.String),
+    address: Schema.Struct({ city: Schema.String }),
+  },
+});
+export const signUp = server.formAction(SignUp, () => Effect.void, {
+  restore: ["name", "topics[]", "address[city]"],
+});
+type SignUpFailure = Extract<
+  Awaited<ReturnType<typeof signUp>>,
+  { _tag: "Failure" }
+>;
+export const restored: Equals<
+  SignUpFailure["values"],
+  {
+    readonly name?: string;
+    readonly "topics[]"?: ReadonlyArray<string>;
+    readonly "address[city]"?: string;
+  }
+> = true;
+// @ts-expect-error: not a field of the contract
+server.formAction(SignUp, () => Effect.void, { restore: ["nmae"] });
+const signUpPlain = server.formAction(SignUp, () => Effect.void);
+type PlainFailure = Extract<
+  Awaited<ReturnType<typeof signUpPlain>>,
+  { _tag: "Failure" }
+>;
+export const restoredNothing: Equals<keyof PlainFailure["values"], never> =
+  true;
+// The Effect client accepts the state of a form action.
+declare const signUpState: Awaited<ReturnType<typeof signUp>> | null;
+export const decoded = () => ActionClient.decode(SignUp, signUpState);

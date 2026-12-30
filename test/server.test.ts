@@ -1,0 +1,378 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  Context,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Schema,
+  Semaphore,
+} from "effect";
+import { Rpc, RpcMiddleware } from "effect/rpc";
+import { notFound, redirect } from "next/navigation";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import * as ActionServer from "../src/server.ts";
+import {
+  CreateTodo,
+  CurrentUser,
+  DeleteTodo,
+  server,
+  Todo,
+  TodoRepo,
+} from "./fixtures.ts";
+
+const request = new AsyncLocalStorage<{ user: string | undefined }>();
+const afterTasks: Array<() => Promise<void>> = [];
+
+vi.mock("server-only", () => ({}));
+vi.mock("next/headers", () => ({
+  headers: async () => {
+    const user = request.getStore()?.user;
+    return new Headers(user === undefined ? {} : { cookie: `user=${user}` });
+  },
+}));
+vi.mock("next/server", () => ({
+  after: (task: () => Promise<void>) => afterTasks.push(task),
+}));
+
+afterEach(() => {
+  afterTasks.length = 0;
+  vi.restoreAllMocks();
+});
+
+const as = <A>(user: string | undefined, f: () => Promise<A>) =>
+  request.run({ user }, f);
+
+const formData = (entries: Record<string, string>) => {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(entries)) form.append(name, value);
+  return form;
+};
+
+const createHandler = Effect.fnUntraced(function* (payload: {
+  readonly title: string;
+}) {
+  return yield* (yield* TodoRepo).create(1, payload.title);
+});
+const createTodo = server.action(CreateTodo, createHandler);
+const createTodoForm = server.formAction(CreateTodo, createHandler);
+
+describe("results", () => {
+  test("a success is encoded into plain values", async () => {
+    const wire = await as("alice", () => createTodo({ title: "hello" }));
+    expect(wire).toEqual({
+      _tag: "Success",
+      value: { id: 1, title: "hello", createdAt: new Date(0) },
+    });
+    // React refuses class instances.
+    if (wire._tag === "Success") expect(wire.value).not.toBeInstanceOf(Todo);
+  });
+
+  test("a contract error is returned with its fields", async () => {
+    const wire = await as("alice", () => createTodo({ title: "one too many" }));
+    expect(wire).toEqual({
+      _tag: "Failure",
+      error: { _tag: "TodoLimitReached", max: 3 },
+    });
+  });
+
+  test("invalid input is returned as InvalidInput", async () => {
+    const wire = await as("alice", () => createTodo({ title: "x" }));
+    expect(wire).toEqual({
+      _tag: "Failure",
+      error: {
+        _tag: "InvalidInput",
+        issues: [
+          {
+            path: ["title"],
+            message: "Expected a value with a length of at least 3",
+          },
+        ],
+      },
+    });
+  });
+
+  test.each([undefined, null, "text", 1, { title: 1 }, new FormData()])(
+    "untrusted input %o does not reach the handler",
+    async (input) => {
+      const call = createTodo as (
+        input: unknown,
+      ) => ReturnType<typeof createTodo>;
+      const wire = await as("alice", () => call(input));
+      expect(wire).toMatchObject({ error: { _tag: "InvalidInput" } });
+    },
+  );
+});
+
+describe("middleware", () => {
+  test("its error wins over invalid input", async () => {
+    const unauthorized = {
+      _tag: "Failure",
+      error: { _tag: "Unauthorized" },
+    };
+    expect(await as(undefined, () => createTodo({ title: "x" }))).toEqual(
+      unauthorized,
+    );
+    expect(
+      await as(undefined, () => createTodoForm(null, formData({}))),
+    ).toEqual({ ...unauthorized, values: {} });
+  });
+
+  test("the one added last runs first, as in RpcServer", async () => {
+    const calls: Array<string> = [];
+    class Inner extends RpcMiddleware.Service<Inner>()("test/Inner") {}
+    class Outer extends RpcMiddleware.Service<Outer>()("test/Outer") {}
+    const nested = ActionServer.make(
+      ManagedRuntime.make(
+        Layer.mergeAll(
+          Layer.succeed(Inner, (effect, { payload }) => {
+            calls.push(`inner ${JSON.stringify(payload)}`);
+            return effect;
+          }),
+          Layer.succeed(Outer, (effect, { rpc }) => {
+            calls.push(`outer ${rpc._tag}`);
+            return effect;
+          }),
+        ),
+      ),
+    );
+    const Nested = Rpc.make("Nested", { payload: { n: Schema.Int } })
+      .middleware(Inner)
+      .middleware(Outer);
+    await nested.action(Nested, () => Effect.void)({ n: 1 });
+    expect(calls).toEqual(["outer Nested", 'inner {"n":1}']);
+  });
+});
+
+describe("defects", () => {
+  test("are thrown to Next.js, which logs them", async () => {
+    const bug = new Error("secret db password");
+    const log = vi.spyOn(console, "log");
+    const error = vi.spyOn(console, "error");
+    const boom = server.action(DeleteTodo, () => Effect.die(bug));
+    await expect(as("alice", () => boom({ id: 1 }))).rejects.toBe(bug);
+    // Logging here too would record every defect twice.
+    expect(log).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  test("include a layer that fails to build", async () => {
+    class Db extends Context.Service<Db, object>()("test/Db") {}
+    const broken = ActionServer.make(
+      ManagedRuntime.make(Layer.effect(Db, Effect.fail("no connection"))),
+    );
+    const Ping = Rpc.make("Ping");
+    await expect(broken.action(Ping, () => Effect.void)()).rejects.toBe(
+      "no connection",
+    );
+  });
+});
+
+describe("navigation", () => {
+  const transaction = <A, E, R>(
+    log: Array<string>,
+    effect: Effect.Effect<A, E, R>,
+  ) =>
+    Effect.onExit(effect, (exit) =>
+      Effect.sync(() =>
+        log.push(exit._tag === "Success" ? "COMMIT" : "ROLLBACK"),
+      ),
+    );
+
+  test("redirectOnSuccess redirects after the transaction commits", async () => {
+    const log: Array<string> = [];
+    const remove = server.action(DeleteTodo, () =>
+      transaction(log, ActionServer.redirectOnSuccess("/done")),
+    );
+    await expect(as("alice", () => remove({ id: 1 }))).rejects.toMatchObject({
+      digest: expect.stringMatching(/^NEXT_REDIRECT;.*;\/done;/),
+    });
+    expect(log).toEqual(["COMMIT"]);
+  });
+
+  test("redirectOnSuccess does nothing when the handler fails later", async () => {
+    const create = server.action(CreateTodo, (payload) =>
+      Effect.andThen(
+        ActionServer.redirectOnSuccess("/done"),
+        createHandler(payload),
+      ),
+    );
+    const wire = await as("alice", () => create({ title: "one too many" }));
+    expect(wire).toMatchObject({ error: { _tag: "TodoLimitReached" } });
+  });
+
+  test("redirect() and notFound() reach Next.js as they were thrown", async () => {
+    const log: Array<string> = [];
+    const raw = server.action(DeleteTodo, ({ id }) =>
+      transaction(
+        log,
+        Effect.sync(() => (id === 1 ? redirect("/done") : notFound())),
+      ),
+    );
+    await expect(as("alice", () => raw({ id: 1 }))).rejects.toMatchObject({
+      digest: expect.stringMatching(/^NEXT_REDIRECT;.*;\/done;/),
+    });
+    await expect(as("alice", () => raw({ id: 2 }))).rejects.toMatchObject({
+      digest: expect.stringContaining("404"),
+    });
+    expect(log).toEqual(["ROLLBACK", "ROLLBACK"]);
+  });
+});
+
+describe("after", () => {
+  test("keeps the caller's services, in a scope that is still open", async () => {
+    const events: Array<string> = [];
+    const remove = server.action(DeleteTodo, () =>
+      ActionServer.after(
+        Effect.gen(function* () {
+          const user = yield* CurrentUser;
+          yield* Effect.acquireRelease(
+            Effect.sync(() => events.push("open")),
+            () => Effect.sync(() => events.push("close")),
+          );
+          events.push(`use as ${user.id}`);
+        }),
+      ),
+    );
+    await as("alice", () => remove({ id: 1 }));
+    expect(events).toEqual([]);
+    for (const task of afterTasks) await task();
+    expect(events).toEqual(["open", "use as alice", "close"]);
+  });
+
+  test("leaves its failures to Next.js", async () => {
+    const remove = server.action(DeleteTodo, () =>
+      ActionServer.after(Effect.fail("mail server is down")),
+    );
+    await as("alice", () => remove({ id: 1 }));
+    await expect(afterTasks[0]?.()).rejects.toBe("mail server is down");
+  });
+});
+
+describe("formAction", () => {
+  test("decodes strings into the payload's types", async () => {
+    const ids: Array<number> = [];
+    const remove = server.formAction(DeleteTodo, ({ id }) =>
+      Effect.sync(() => void ids.push(id)),
+    );
+    await as("alice", () => remove(null, formData({ id: "42" })));
+    expect(ids).toEqual([42]);
+  });
+
+  test("works for a contract without a payload", async () => {
+    const signOut = server.formAction(Rpc.make("SignOut"), () => Effect.void);
+    expect(await signOut(null, formData({ $ACTION_KEY: "k" }))).toEqual({
+      _tag: "Success",
+      value: undefined,
+    });
+  });
+
+  test("ignores the previous state, which the client controls", async () => {
+    const forged = { _tag: "Success", value: { id: 1 } };
+    const call = createTodoForm as (
+      prev: unknown,
+      form: unknown,
+    ) => ReturnType<typeof createTodoForm>;
+    const wire = await as("alice", () => call(forged, "not a form"));
+    expect(wire).toMatchObject({ error: { _tag: "InvalidInput" }, values: {} });
+  });
+});
+
+describe("formAction with restore", () => {
+  const SignUp = Rpc.make("SignUp", {
+    payload: {
+      name: Schema.String.check(Schema.isMinLength(3)),
+      password: Schema.String.check(Schema.isMinLength(8)),
+      topics: Schema.Array(Schema.String).pipe(
+        Schema.withDecodingDefaultKey(Effect.succeed([])),
+      ),
+    },
+    error: Schema.Struct({ _tag: Schema.tag("NameTaken") }),
+  });
+  const signUp = server.formAction(
+    SignUp,
+    ({ name }) =>
+      name === "taken"
+        ? Effect.fail({ _tag: "NameTaken" as const })
+        : Effect.void,
+    { restore: ["name", "topics[]"] },
+  );
+  const form = (name: string, password: string, topics: Array<string>) => {
+    const data = formData({ name, password });
+    for (const topic of topics) data.append("topics[]", topic);
+    return data;
+  };
+
+  test("returns the named inputs, and not the password", async () => {
+    const wire = await signUp(null, form("x", "hunter2", ["a"]));
+    expect(wire).toMatchObject({ error: { _tag: "InvalidInput" } });
+    expect(wire).toHaveProperty("values", { name: "x", "topics[]": ["a"] });
+    expect(JSON.stringify(wire)).not.toContain("hunter2");
+  });
+
+  test("does so for the contract's errors too", async () => {
+    const wire = await signUp(null, form("taken", "long enough", []));
+    expect(wire).toEqual({
+      _tag: "Failure",
+      error: { _tag: "NameTaken" },
+      values: { name: "taken", "topics[]": [] },
+    });
+  });
+
+  test("a success has no values", async () => {
+    const wire = await signUp(null, form("alice", "long enough", []));
+    expect(wire).toEqual({ _tag: "Success", value: undefined });
+  });
+
+  test("files and missing inputs are left out", async () => {
+    const data = new FormData();
+    data.append("name", new File(["x"], "x.txt"));
+    const wire = await signUp(null, data);
+    expect(wire).toHaveProperty("values", { "topics[]": [] });
+  });
+});
+
+// Effect v3 had releases that lost AsyncLocalStorage under concurrency. Next.js
+// keeps the request in one, so mixing them up would leak data between users.
+test("500 concurrent requests keep their own request context", async () => {
+  const wrong = new Map<string, number>();
+  const check = (id: number, where: string) =>
+    Effect.gen(function* () {
+      const user = yield* CurrentUser;
+      const expected = String(id);
+      if (user.id !== expected || request.getStore()?.user !== expected) {
+        wrong.set(where, (wrong.get(where) ?? 0) + 1);
+      }
+    });
+  // Shared by every request, so one request's fiber resumes another's.
+  const lock = Semaphore.makeUnsafe(1);
+
+  const visit = server.action(
+    DeleteTodo,
+    Effect.fnUntraced(function* ({ id }) {
+      yield* check(id, "start");
+      for (let i = 0; i < 20; i++) yield* Effect.yieldNow;
+      yield* check(id, "after yieldNow");
+      yield* Effect.sleep(Math.random() * 5);
+      yield* check(id, "after sleep");
+      for (let i = 0; i < 5000; i++) yield* Effect.void;
+      yield* check(id, "after a scheduler yield");
+      yield* Effect.all(
+        [0, 1, 2].map(() =>
+          Effect.andThen(Effect.yieldNow, check(id, "in a child fiber")),
+        ),
+        { concurrency: "unbounded" },
+      );
+      yield* lock.withPermits(1)(
+        Effect.andThen(Effect.yieldNow, check(id, "holding a semaphore")),
+      );
+      yield* check(id, "after a semaphore");
+      yield* Effect.promise(() => new Promise((done) => setTimeout(done, 1)));
+      yield* check(id, "after a promise");
+    }),
+  );
+  const wires = await Promise.all(
+    Array.from({ length: 500 }, (_, id) => as(String(id), () => visit({ id }))),
+  );
+  expect(wires.every((wire) => wire._tag === "Success")).toBe(true);
+  expect(Object.fromEntries(wrong)).toEqual({});
+});

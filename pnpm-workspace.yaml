@@ -1,0 +1,31 @@
+packages:
+  - examples/*
+
+# One version for the library and the example, so only one copy is loaded.
+catalog:
+  "@effect/atom-react": 4.2.3
+  "@types/node": ^26.6.12
+  "@types/react": ^19.3.4
+  "@types/react-dom": ^19.3.0
+  effect: 4.2.3
+  next: 16.5.3
+  react: 19.3.1
+  react-dom: 19.3.1
+  typescript: 7.1.2
+
+overrides:
+  vite@*: npm:@voidzero-dev/vite-plus-core@8.4.5000
+
+# Refuse to resolve package versions published less than 3 days ago (minutes).
+minimumReleaseAge: 4320
+minimumReleaseAgeExclude:
+  - effect@4.2.3
+  - "@effect/atom-react@4.2.3"
+
+allowBuilds:
+  esbuild: false
+  msgpackr-extract: false
+  sharp: false
+
+# Vite+ selects Node from package.json; do not let pnpm override CI matrices.
+runtimeOnFail: ignore

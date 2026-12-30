@@ -1,0 +1,33 @@
+# AGENTS.md
+
+Serve `effect/rpc` contracts as Next.js Server Actions. This library owns only the boundary between Effect and Next.js.
+
+## Language
+
+- Code comments, README, issues, pull requests, and commit messages: English.
+- Conversation with the maintainer: Japanese.
+
+## Rules
+
+- The `./client` entry (the light client) must never import a value from `effect`. Type-only imports are fine. CI checks the built page for this.
+- Keep every use of `effect/rpc` internals in one file. The module is marked `@stability unstable`.
+- The wire format is the schema's `Encoded` type. Do not wrap it in `toCodecJson`: that erases the types the light client relies on.
+- Expected failures travel in the result. Defects are thrown to Next.js. Never serialize a defect to the client.
+- Treat every action argument as untrusted, including the previous state passed by `useActionState`.
+- Do not add React hooks without asking.
+- Do not trust memory for Effect v4 or Next.js 16 APIs. Read `node_modules/effect/AGENTS.md`, `node_modules/effect/ai-docs/`, and `node_modules/next/dist/docs/`.
+
+## Verify
+
+- `vp pack` first: the example imports the built package, so its types come from `dist/`.
+- `vp check` (format, lint, types). `test/types.ts` holds the type-level tests.
+- `vp test run`
+- `node test/e2e/run.ts` packs the tarball, installs it in a copy of `examples/next-app`, and drives it with Google Chrome under `next start` and `next dev`. To try other versions: `E2E_VERSIONS="next@16.1.0 effect@4.2.0" node test/e2e/run.ts`.
+
+After changing any `uses:` in a workflow, run `gh actions-lock` (extension `github/gh-actions-lock`) and commit `actions.lock`.
+
+`vite-plus` in `package.json` and the `vite` override in `pnpm-workspace.yaml` move together. Update both by hand.
+
+## Releases
+
+Do not publish, push release tags, or change repository visibility unless asked.
