@@ -2,7 +2,7 @@
 
 import { fieldErrors } from "@nakanoaas/effect-rpc-actions/client";
 import { useActionState } from "react";
-import { signUp } from "../actions.ts";
+import { signUp } from "./actions.ts";
 
 const topics = ["effect", "nextjs", "react"];
 

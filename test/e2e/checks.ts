@@ -311,7 +311,7 @@ export const checkLayerReload = async (
   dir: string,
   { check }: Report,
 ): Promise<void> => {
-  const file = join(dir, "lib/runtime.ts");
+  const file = join(dir, "app/todo-repo.ts");
   const source = readFileSync(file, "utf8");
   const edited = source.replaceAll("max: 3", "max: 30");
   writeFileSync(file, edited.replace("rows.size >= 3", "rows.size >= 0"));

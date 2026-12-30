@@ -4,14 +4,10 @@ import { after, redirectOnSuccess } from "@nakanoaas/effect-rpc-actions/server";
 import { Effect } from "effect";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import {
-  CreateTodo,
-  CurrentUser,
-  DeleteTodo,
-  RenameTodo,
-  SignUp,
-} from "../lib/contracts.ts";
-import { log, server, TodoRepo } from "../lib/runtime.ts";
+import { CurrentUser } from "../lib/auth.ts";
+import { server } from "../lib/runtime.ts";
+import { CreateTodo, DeleteTodo } from "./contracts.ts";
+import { log, TodoRepo } from "./todo-repo.ts";
 
 export const createTodo = server.action(
   CreateTodo,
@@ -32,22 +28,6 @@ export const createTodoForm = server.formAction(
   Effect.fn(function* ({ title }) {
     return yield* (yield* TodoRepo).create(title);
   }),
-);
-
-export const signUp = server.formAction(
-  SignUp,
-  ({ name, plan, topics, newsletter }) =>
-    Effect.succeed([name, plan, topics.join("+"), newsletter].join()),
-  // Sent back when the form has a problem. The password is not.
-  { restore: ["name", "plan", "topics[]", "newsletter"] },
-);
-
-// The form sends `id` in a hidden input, which anyone can edit. A real handler
-// checks that the user may rename this todo.
-export const renameTodo = server.formAction(
-  RenameTodo,
-  ({ id, title }) => Effect.succeed(`${typeof id}:${id}:${title}`),
-  { restore: ["title"] },
 );
 
 export const deleteAndRedirect = server.action(DeleteTodo, ({ id }) =>

@@ -2,7 +2,7 @@
 
 import { fieldErrors } from "@nakanoaas/effect-rpc-actions/client";
 import { useActionState } from "react";
-import { renameTodo } from "../actions.ts";
+import { renameTodo } from "./actions.ts";
 
 export function RenameForm({ id }: { id: number }) {
   const [state, action, pending] = useActionState(renameTodo, null);

@@ -1,6 +1,7 @@
 import { connection } from "next/server";
-import { log, runtime, TodoRepo } from "../lib/runtime.ts";
+import { runtime } from "../lib/runtime.ts";
 import { Client } from "./client.tsx";
+import { log, TodoRepo } from "./todo-repo.ts";
 
 export default async function Page() {
   await connection();
