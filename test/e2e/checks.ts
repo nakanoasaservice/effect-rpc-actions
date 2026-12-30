@@ -223,6 +223,26 @@ export const checkBehavior = async (
     );
   }
 
+  for (const javaScriptEnabled of [true, false]) {
+    const label = javaScriptEnabled
+      ? "form in a Server Component"
+      : "form in a Server Component without JavaScript";
+    page = await open({
+      user: "erin",
+      path: "/sign-out",
+      context: { javaScriptEnabled },
+    });
+    await page.click("#form button");
+    await page.waitForURL("**/result").catch(() => undefined);
+    check(`${label}: redirects`, new URL(page.url()).pathname, "/result");
+    const cookies = await page.context().cookies();
+    check(
+      `${label}: the handler ran`,
+      cookies.some(({ name }) => name === "user"),
+      "false",
+    );
+  }
+
   page = await open({ user: "carol", path: "/plain" });
   await page.click("#ng");
   check(

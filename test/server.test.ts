@@ -55,7 +55,7 @@ const createHandler = Effect.fnUntraced(function* (payload: {
   return yield* (yield* TodoRepo).create(1, payload.title);
 });
 const createTodo = server.action(CreateTodo, createHandler);
-const createTodoForm = server.formAction(CreateTodo, createHandler);
+const createTodoForm = server.stateAction(CreateTodo, createHandler);
 
 describe("results", () => {
   test("a success is encoded into plain values", async () => {
@@ -249,10 +249,10 @@ describe("after", () => {
   });
 });
 
-describe("formAction", () => {
+describe("stateAction", () => {
   test("decodes strings into the payload's types", async () => {
     const ids: Array<number> = [];
-    const remove = server.formAction(DeleteTodo, ({ id }) =>
+    const remove = server.stateAction(DeleteTodo, ({ id }) =>
       Effect.sync(() => void ids.push(id)),
     );
     await as("alice", () => remove(null, formData({ id: "42" })));
@@ -260,7 +260,7 @@ describe("formAction", () => {
   });
 
   test("works for a contract without a payload", async () => {
-    const signOut = server.formAction(Rpc.make("SignOut"), () => Effect.void);
+    const signOut = server.stateAction(Rpc.make("SignOut"), () => Effect.void);
     expect(await signOut(null, formData({ $ACTION_KEY: "k" }))).toEqual({
       _tag: "Success",
       value: undefined,
@@ -278,8 +278,41 @@ describe("formAction", () => {
   });
 });
 
+describe("formAction", () => {
+  const Remove = Rpc.make("Remove", { payload: { id: Schema.Int } });
+
+  test("takes only the form, and answers nothing", async () => {
+    const ids: Array<number> = [];
+    const remove = server.formAction(Remove, ({ id }) =>
+      Effect.sync(() => void ids.push(id)),
+    );
+    expect(await remove(formData({ id: "42" }))).toBeUndefined();
+    expect(ids).toEqual([42]);
+  });
+
+  test("redirects", async () => {
+    const remove = server.formAction(Remove, () =>
+      ActionServer.redirectOnSuccess("/done"),
+    );
+    await expect(remove(formData({ id: "1" }))).rejects.toMatchObject({
+      digest: expect.stringContaining("/done"),
+    });
+  });
+
+  test("throws for invalid input, without running the handler", async () => {
+    let ran = false;
+    const remove = server.formAction(Remove, () =>
+      Effect.sync(() => void (ran = true)),
+    );
+    await expect(remove(formData({ id: "x" }))).rejects.toThrow(
+      /does not match the contract "Remove".*"id"/,
+    );
+    expect(ran).toBe(false);
+  });
+});
+
 // What the README says about messages and text.
-test("formAction reports the contract's own messages, by field", async () => {
+test("stateAction reports the contract's own messages, by field", async () => {
   const Join = Rpc.make("Join", {
     payload: {
       title: Schema.Trim.check(
@@ -292,7 +325,7 @@ test("formAction reports the contract's own messages, by field", async () => {
     },
     success: Schema.String,
   });
-  const join = server.formAction(Join, ({ title }) => Effect.succeed(title));
+  const join = server.stateAction(Join, ({ title }) => Effect.succeed(title));
   const invalid = await join(
     null,
     formData({ title: "  ab  ", "topics[0]": "effect", "topics[1]": "vue" }),
@@ -310,7 +343,7 @@ test("formAction reports the contract's own messages, by field", async () => {
   expect(valid).toEqual({ _tag: "Success", value: "abc" });
 });
 
-describe("formAction with restore", () => {
+describe("stateAction with restore", () => {
   const SignUp = Rpc.make("SignUp", {
     payload: {
       name: Schema.String.check(Schema.isMinLength(3)),
@@ -321,7 +354,7 @@ describe("formAction with restore", () => {
     },
     error: Schema.Struct({ _tag: Schema.tag("NameTaken") }),
   });
-  const signUp = server.formAction(
+  const signUp = server.stateAction(
     SignUp,
     ({ name }) =>
       name === "taken"
