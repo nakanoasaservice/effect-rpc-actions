@@ -29,12 +29,26 @@ npm install @nakanoaas/effect-rpc-actions effect
 
 It needs Next.js 16.1 or a later 16.x with the App Router, React 19, and Effect 4.2 or a later 4.x. It also runs on [vinext](https://vinext.dev), [on Node.js and on Cloudflare Workers](#vinext-and-cloudflare-workers).
 
+## AI coding agents
+
+The package includes this README, so an agent can read the documentation of the installed version. Paste this prompt into your agent:
+
+```text
+Add this section to AGENTS.md at the root of this project, or to CLAUDE.md if the project uses that instead:
+
+## Server Actions
+
+Write Next.js Server Actions with `@nakanoaas/effect-rpc-actions`. Before you write or change one, read `node_modules/@nakanoaas/effect-rpc-actions/README.md`. It matches the installed version, so follow it over what you remember. The contracts and handlers are Effect 4 code, which differs from Effect 3: read `node_modules/effect/AGENTS.md` too.
+```
+
 ## Quick start
+
+The library does not care where files go. The paths below are examples, so follow the structure of your project.
 
 **1. Write the contract.** Keep it out of `"use server"` files, which can only export async functions.
 
 ```ts
-// lib/contracts.ts
+// app/todos/contracts.ts
 import { Schema } from "effect";
 import { Rpc } from "effect/rpc";
 
@@ -56,13 +70,15 @@ export const CreateTodo = Rpc.make("CreateTodo", {
 });
 ```
 
-**2. Make a runtime** with the services your handlers use.
+Leave out `payload`, `success` or `error` when there is none. Combine several errors with `Schema.Union([TodoLimitReached, TodoNotFound])`.
+
+**2. Make a runtime** with the services your handlers use. Combine several with `Layer.mergeAll`. One runtime can serve every action of the app. Each further one opens its own connections.
 
 ```ts
 // lib/runtime.ts
 import * as ActionServer from "@nakanoaas/effect-rpc-actions/server";
 import { ManagedRuntime } from "effect";
-import { TodoRepo } from "./todo-repo";
+import { TodoRepo } from "../app/todos/todo-repo";
 
 export const runtime = ManagedRuntime.make(TodoRepo.layer);
 
@@ -94,13 +110,13 @@ export const runtime = (shared.__runtime ??= makeRuntime());
 **3. Serve the contract.**
 
 ```ts
-// app/actions.ts
+// app/todos/actions.ts
 "use server";
 
 import { Effect } from "effect";
-import { CreateTodo } from "../lib/contracts";
-import { server } from "../lib/runtime";
-import { TodoRepo } from "../lib/todo-repo";
+import { server } from "../../lib/runtime";
+import { CreateTodo } from "./contracts";
+import { TodoRepo } from "./todo-repo";
 
 export const createTodo = server.action(
   CreateTodo,
@@ -116,7 +132,7 @@ It does not compile when the handler uses a service the runtime lacks, fails wit
 **4. Call it.** The types come from `createTodo`.
 
 ```tsx
-// app/new-todo.tsx
+// app/todos/new-todo.tsx
 "use client";
 
 import { fieldErrors } from "@nakanoaas/effect-rpc-actions/client";
@@ -151,23 +167,49 @@ export function NewTodo() {
 
 The values are the schemas' `Encoded` types. React carries `Date`, `Map`, `Set` and `bigint` as they are, so `createdAt` above is a `Date`. For an optional value choose a schema with a plain encoding, such as `Schema.OptionFromNullOr`.
 
+Import only types from `contracts.ts` in a Client Component, unless it uses the [Effect client](#effect-client). Anything else brings Effect to the browser. Values that both sides need, such as the options of a `<select>`, go in a file that does not import `effect`.
+
+## Reading data
+
+Actions are for changes. A page reads through the same services:
+
+```tsx
+// app/todos/page.tsx
+import { connection } from "next/server";
+
+export default async function Page() {
+  await connection(); // Otherwise Next.js may read once, at build time.
+  const todos = await runtime.runPromise(TodoRepo.use((repo) => repo.list));
+  // …
+}
+```
+
+If you gave `make` a layer, run it with `Effect.runPromise` and `Effect.provide(TodoRepo.layer)` instead.
+
+A page does not notice a change by itself. Call `revalidatePath` in the handler, before a redirect too: `yield* Effect.sync(() => revalidatePath("/todos"))`.
+
 ## Forms
 
-`formAction` serves a contract for `useActionState`. The form also works before JavaScript loads, or without it.
+`formAction` serves a contract for `useActionState`. The form also works before JavaScript loads, or without it. Use `action` for calls from your own code, such as an event handler.
+
+A button in each row of a list can be a small form too. Make the row a component with its own `useActionState`.
 
 ```ts
-// app/actions.ts
+// app/sign-up/actions.ts
 export const signUp = server.formAction(SignUp, handler, {
   restore: ["name", "plan", "topics[]"],
 });
 ```
 
 ```tsx
+// app/sign-up/form.tsx
 "use client";
 
 import { fieldErrors } from "@nakanoaas/effect-rpc-actions/client";
 import { useActionState } from "react";
 import { signUp } from "./actions";
+
+const topics = ["effect", "nextjs", "react"];
 
 export function SignUpForm() {
   const [state, action, pending] = useActionState(signUp, null);
@@ -190,6 +232,18 @@ export function SignUpForm() {
         <option value="pro">Pro</option>
       </select>
 
+      {topics.map((topic) => (
+        <label key={topic}>
+          <input
+            type="checkbox"
+            name="topics[]"
+            value={topic}
+            defaultChecked={values?.["topics[]"]?.includes(topic) ?? false}
+          />
+          {topic}
+        </label>
+      ))}
+
       <button disabled={pending}>Sign up</button>
     </form>
   );
@@ -199,6 +253,8 @@ export function SignUpForm() {
 ### Keeping what the user typed
 
 React clears a form after every action. `restore` names the inputs whose text a failure sends back in `values`. Nothing else is sent, so a password stays out unless you name it. The names are checked against the contract.
+
+`values` has the same names. One that ends in `[]` holds a list. The others hold text, so a checked box is `values?.done === "true"`. In a form that edits something, fall back to what is saved: `defaultValue={values?.title ?? todo.title}`.
 
 React resets a `<select>` to the default it had when it was first rendered. Give it a `key`, as above, or it silently goes back to its first value.
 
@@ -212,6 +268,8 @@ A form sends text. The contract's payload schema turns it into numbers, booleans
 | `address: Schema.Struct({ city: … })` | `name="address[city]"`          |
 | `topics: Schema.Array(Schema.String)` | `name="topics[]"` on each input |
 | `done: Schema.Boolean`                | `name="done" value="true"`      |
+
+Text arrives as it was typed, and an empty field as `""`. `Schema.Trim` removes the spaces around it. (`Schema.Trimmed` only refuses them.)
 
 Two things to know about checkboxes and multiple selections:
 
@@ -228,6 +286,24 @@ payload: {
   ),
 }
 ```
+
+### Messages
+
+The default messages are technical, such as "Expected a value with a length of at least 3". Write your own in the contract, and `fieldErrors` returns them:
+
+```ts
+payload: {
+  title: Schema.Trim.check(
+    Schema.isMinLength(3, { message: "At least 3 characters" }),
+  ),
+  // A group of radio buttons sends nothing when none is chosen.
+  format: Schema.Literals(["online", "onsite"]).pipe(
+    Schema.annotateKey({ messageMissingKey: "Choose a format" }),
+  ),
+}
+```
+
+The keys of `fieldErrors` are paths: `"address.city"` for a nested field, `"topics.0"` for an item of a list.
 
 ### Values the user does not type
 
@@ -247,10 +323,13 @@ Anyone can edit a hidden input, so check in the handler that the user may change
 
 ## Authentication
 
-Use `RpcMiddleware`. It gets the request's headers, and can provide a service to the handler.
+Use `RpcMiddleware`. It gets the request's headers, and can provide a service to the handler. This is also the way to hand over anything else from the request, such as an IP address.
 
 ```ts
-// lib/contracts.ts
+// lib/auth.ts
+import { Context, Schema } from "effect";
+import { RpcMiddleware } from "effect/rpc";
+
 export class Unauthorized extends Schema.TaggedError<Unauthorized>()(
   "Unauthorized",
   {},
@@ -265,7 +344,10 @@ export class Auth extends RpcMiddleware.Service<
   Auth,
   { provides: CurrentUser }
 >()("app/Auth", { error: Unauthorized }) {}
+```
 
+```ts
+// app/todos/contracts.ts
 export const CreateTodo = Rpc.make("CreateTodo", {/* … */}).middleware(Auth);
 ```
 
@@ -284,11 +366,22 @@ const AuthLive = Layer.effect(
         ),
   ),
 );
+
+const AppLive = Layer.mergeAll(
+  TodoRepo.layer,
+  AuthLive.pipe(Layer.provide(Sessions.layer)),
+);
+
+export const runtime = ManagedRuntime.make(AppLive);
 ```
 
 Handlers of `CreateTodo` can now use `yield* CurrentUser`, and callers have an `Unauthorized` case to handle.
 
 The middleware's error wins over invalid input, so a caller who is not signed in learns nothing about the schema. In that case the middleware's `payload` is `undefined`.
+
+Next.js's own `cookies()` works in middleware and handlers, to read a cookie or to set one: `const jar = yield* Effect.promise(() => cookies())`.
+
+Check in the action even if the page checks too, since anyone can call an action. And do not redirect visitors away from a page with a form because they are signed out: without JavaScript, the page renders again after the action, and the redirect discards what they typed. Show a link to sign in instead.
 
 ## Redirects and work after the response
 
@@ -301,6 +394,7 @@ export const deleteTodo = server.action(
     const repo = yield* TodoRepo;
     yield* repo.remove(id);
     yield* after(repo.reindex);
+    yield* Effect.sync(() => revalidatePath("/todos"));
     yield* redirectOnSuccess("/todos");
   }),
 );
@@ -310,7 +404,7 @@ export const deleteTodo = server.action(
 
 `after` runs an effect once the response has been sent, with the same services.
 
-Call other Next.js functions with `Effect.sync(() => revalidatePath("/"))`.
+Call other Next.js functions with `Effect.sync`, as with `revalidatePath` above, or with `Effect.promise` if they are async.
 
 ## Effect client
 
@@ -356,6 +450,19 @@ A `ManagedRuntime` builds its layers once and shares them between requests. On W
 Sharing is safe when the layers build without waiting for anything and hold no connection or lock, such as a wrapper around a D1 or KV binding.
 
 A layer works on any platform. It suits services that are cheap to build. For a connection pool on a Node.js server, use a runtime.
+
+In `vite dev`, the very first submit without JavaScript can fail with "Server Action payload parsing error", because Vite discovers a dependency at that moment and reloads. Name it in `vite.config.ts` to prevent that:
+
+```ts
+export default defineConfig({
+  environments: {
+    rsc: {
+      optimizeDeps: { include: ["@nakanoaas/effect-rpc-actions/server"] },
+    },
+  },
+  plugins: [vinext()],
+});
+```
 
 ## Limits
 

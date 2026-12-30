@@ -7,7 +7,6 @@ import * as ActionClient from "@nakanoaas/effect-rpc-actions/client/effect";
 import { Effect } from "effect";
 import { Atom } from "effect/reactivity";
 import { useActionState, useState } from "react";
-import { CreateTodo, DeleteTodo } from "../lib/contracts.ts";
 import {
   boom,
   createTodo,
@@ -15,6 +14,7 @@ import {
   deleteAndRawRedirect,
   deleteAndRedirect,
 } from "./actions.ts";
+import { CreateTodo, DeleteTodo } from "./contracts.ts";
 
 const create = ActionClient.make(CreateTodo, createTodo);
 const createAtom = Atom.fn(create);
