@@ -250,33 +250,44 @@ export const checkBehavior = async (
     "unauthorized",
   );
 
-  page = await open({ user: "alice" });
-  await page.route("**/*", (route) => {
-    const headers = route.request().headers();
-    // Next.js uses the first header, vinext the second.
-    for (const name of ["next-action", "x-rsc-action"]) {
-      // An ID the server does not know, as after a new deployment.
-      const unknown = headers[name]?.replace(/.{8}$/, "00000000");
-      if (unknown !== undefined) headers[name] = unknown;
-    }
-    return route.continue({ headers });
-  });
-  await page.click("#ok");
+  page = await open({ user: "carol", path: "/plain" });
+  await page.click("#del");
+  await page.waitForURL("**/result").catch(() => undefined);
   check(
-    "an action of an older deployment: stale-deployment",
-    await textOf(page, "#out", /./),
-    'ok:"unavailable: stale-deployment"',
+    "light client: redirectOnSuccess",
+    new URL(page.url()).pathname,
+    "/result",
   );
 
-  page = await open({ user: "alice" });
-  // Not `setOffline`: a request on an open connection can still get through.
-  await page.route("**/*", (route) => route.abort("internetdisconnected"));
-  await page.click("#ok");
-  check(
-    "offline: network",
-    await textOf(page, "#out", /./),
-    'ok:"unavailable: network"',
-  );
+  // How each client reports an action that gives no answer.
+  for (const [path, outdated, offline] of [
+    ["/", 'ok:"unavailable: stale-deployment"', 'ok:"unavailable: network"'],
+    ["/plain", "outdated", "no answer"],
+  ] as const) {
+    page = await open({ user: "alice", path });
+    await page.route("**/*", (route) => {
+      const headers = route.request().headers();
+      // Next.js uses the first header, vinext the second.
+      for (const name of ["next-action", "x-rsc-action"]) {
+        // An ID the server does not know, as after a new deployment.
+        const unknown = headers[name]?.replace(/.{8}$/, "00000000");
+        if (unknown !== undefined) headers[name] = unknown;
+      }
+      return route.continue({ headers });
+    });
+    await page.click("#ok");
+    check(
+      `${path}: an action of an older deployment`,
+      await textOf(page, "#out", /./),
+      outdated,
+    );
+
+    page = await open({ user: "alice", path });
+    // Not `setOffline`: a request on an open connection can still get through.
+    await page.route("**/*", (route) => route.abort("internetdisconnected"));
+    await page.click("#ok");
+    check(`${path}: offline`, await textOf(page, "#out", /./), offline);
+  }
 };
 
 /**

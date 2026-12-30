@@ -169,6 +169,33 @@ The values are the schemas' `Encoded` types. React carries `Date`, `Map`, `Set` 
 
 Import only types from `contracts.ts` in a Client Component, unless it uses the [Effect client](#effect-client). Anything else brings Effect to the browser. Values that both sides need, such as the options of a `<select>`, go in a file that does not import `effect`.
 
+### When there is no answer
+
+The promise rejects when the action cannot answer: the network is down, the page is older than the deployment, or the handler has a bug. Catch it to say so:
+
+```tsx
+import {
+  unstable_isUnrecognizedActionError,
+  unstable_rethrow,
+} from "next/navigation";
+
+startTransition(async () => {
+  try {
+    const result = await createTodo({ title });
+    // …
+  } catch (error) {
+    unstable_rethrow(error); // Next.js redirects by throwing.
+    setMessage(
+      unstable_isUnrecognizedActionError(error)
+        ? "This page is out of date. Please reload it."
+        : "Something went wrong. Please try again.",
+    );
+  }
+});
+```
+
+Without a `catch`, and for a form with `useActionState`, the nearest `error.tsx` is shown.
+
 ## Reading data
 
 Actions are for changes. A page reads through the same services:
@@ -323,7 +350,7 @@ Anyone can edit a hidden input, so check in the handler that the user may change
 
 ## Authentication
 
-Use `RpcMiddleware`. It gets the request's headers, and can provide a service to the handler. This is also the way to hand over anything else from the request, such as an IP address.
+Use `RpcMiddleware`. It runs before the handler, and can provide a service to it or refuse the call.
 
 ```ts
 // lib/auth.ts
@@ -355,15 +382,13 @@ export const CreateTodo = Rpc.make("CreateTodo", {/* … */}).middleware(Auth);
 // lib/runtime.ts
 const AuthLive = Layer.effect(
   Auth,
-  Effect.map(
-    Sessions,
-    (sessions) =>
-      (effect, { headers }) =>
-        Effect.flatMap(sessions.find(headers["cookie"]), (user) =>
-          user === undefined
-            ? Effect.fail(new Unauthorized())
-            : Effect.provideService(effect, CurrentUser, user),
-        ),
+  Effect.map(Sessions, (sessions) =>
+    Effect.fnUntraced(function* (effect) {
+      const jar = yield* Effect.promise(() => cookies());
+      const user = yield* sessions.find(jar.get("session")?.value);
+      if (user === undefined) return yield* new Unauthorized();
+      return yield* Effect.provideService(effect, CurrentUser, user);
+    }),
   ),
 );
 
@@ -379,7 +404,7 @@ Handlers of `CreateTodo` can now use `yield* CurrentUser`, and callers have an `
 
 The middleware's error wins over invalid input, so a caller who is not signed in learns nothing about the schema. In that case the middleware's `payload` is `undefined`.
 
-Next.js's own `cookies()` works in middleware and handlers, to read a cookie or to set one: `const jar = yield* Effect.promise(() => cookies())`.
+`cookies()` is the one from `next/headers`. It works in handlers too, also to set a cookie. For other headers, such as an IP address, the middleware has a second argument: `(effect, { headers }) => …`. Cookies in there are still encoded.
 
 Check in the action even if the page checks too, since anyone can call an action. And do not redirect visitors away from a page with a form because they are signed out: without JavaScript, the page renders again after the action, and the redirect discards what they typed. Show a link to sign in instead.
 
@@ -441,6 +466,33 @@ export const server = ActionServer.make(TodoRepo.layer);
 ```
 
 The layer is then built for each action, and released once the action and its `after` effects are done.
+
+Bindings such as D1 come from `cloudflare:workers`, and fit in a layer:
+
+```ts
+// app/todos/todo-repo.ts
+import { env } from "cloudflare:workers";
+import { Context, Effect, Layer } from "effect";
+
+interface TodoRow {
+  readonly id: number;
+  readonly title: string;
+}
+
+export class TodoRepo extends Context.Service<
+  TodoRepo,
+  { readonly list: Effect.Effect<ReadonlyArray<TodoRow>> }
+>()("app/TodoRepo") {
+  static readonly layer = Layer.succeed(TodoRepo, {
+    list: Effect.promise(async () => {
+      const todos = env.DB.prepare("SELECT id, title FROM todos");
+      return (await todos.all<TodoRow>()).results;
+    }),
+  });
+}
+```
+
+How to declare a binding, and the rest of the setup, is in vinext's own documentation: `node_modules/vinext/README.md`.
 
 A `ManagedRuntime` builds its layers once and shares them between requests. On Workers that fails in ways you will not see on your machine:
 
