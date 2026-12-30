@@ -279,7 +279,7 @@ export const make = <RR, ER>(services: Services<RR, ER>): ActionServer<RR> => {
       return async (form) => {
         const wire = await run(form);
         // The form and the contract disagree, or someone edited the form. There
-        // is no one to tell, so it goes to the log and the nearest `error.tsx`.
+        // is no one to tell, so it goes to the log and to an error page.
         if (wire._tag === "Failure") {
           throw new Error(
             `The form does not match the contract "${schemasOf(contract).tag}": ${JSON.stringify(wire.error)}`,

@@ -194,7 +194,7 @@ startTransition(async () => {
 });
 ```
 
-Without a `catch`, and for a form with `useActionState`, the nearest `error.tsx` is shown.
+Without a `catch`, and for a form, the nearest `error.tsx` is shown. A form that was sent without JavaScript gets the framework's plain "Internal Server Error" page instead.
 
 ## Reading data
 
@@ -302,7 +302,7 @@ export const signOut = server.formAction(SignOut, () =>
 </form>
 ```
 
-The result is dropped, so a contract with an `error` or a `success` does not compile here, nor does one whose middleware has an error. Use `stateAction` for those. Input that does not match the contract throws, and the nearest `error.tsx` is shown.
+The result is dropped, so a contract with an `error` or a `success` does not compile here, nor does one whose middleware has an error. Use `stateAction` for those. Input that does not match the contract throws, so [the visitor sees an error page](#when-there-is-no-answer).
 
 ### Keeping what the user typed
 
