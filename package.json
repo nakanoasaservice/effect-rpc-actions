@@ -1,6 +1,6 @@
 {
   "name": "@nakanoaas/effect-rpc-actions",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Serve effect/rpc contracts as Next.js Server Actions, with a typed client that ships no Effect code to the browser.",
   "keywords": [
     "effect",
