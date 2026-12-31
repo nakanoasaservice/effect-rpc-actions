@@ -4,8 +4,7 @@ Serve `effect/rpc` contracts as Next.js Server Actions. This library owns only t
 
 ## Language
 
-- Code comments, README, issues, pull requests, and commit messages: English.
-- Conversation with the maintainer: Japanese.
+Code comments, README, issues, pull requests, and commit messages: English.
 
 ## Rules
 
