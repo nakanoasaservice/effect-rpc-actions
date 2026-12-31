@@ -8,6 +8,7 @@ import {
   Layer,
   ManagedRuntime,
   Option,
+  Redacted,
   Schema,
   Scope,
 } from "effect";
@@ -251,3 +252,40 @@ export const formMiddlewareError: Equals<
   FormRefusal<typeof DeleteTodo>,
   DropsResult
 > = true;
+
+// 16. A result with a `Redacted` value is refused. Encoding would unwrap it.
+type Reveals =
+  "The browser would get this Redacted value as plain text. If it should, declare the plain schema and return Redacted.value(...)";
+const Key = Schema.RedactedFromValue(Schema.String);
+const GetKey = Rpc.make("GetKey", { success: Key });
+// @ts-expect-error
+server.action(GetKey, () => Effect.succeed(Redacted.make("x")));
+export const revealed: Equals<Refusal<typeof GetKey>, Reveals> = true;
+class Setting extends Schema.Class<Setting>("Setting")({
+  keys: Schema.Array(Schema.Struct({ value: Schema.OptionFromNullOr(Key) })),
+}) {}
+const GetSetting = Rpc.make("GetSetting", { success: Setting });
+export const revealedInside: Equals<Refusal<typeof GetSetting>, Reveals> = true;
+class BadKey extends Schema.TaggedError<BadKey>()("BadKey", { key: Key }) {}
+const UseKey = Rpc.make("UseKey", { error: BadKey });
+export const revealedError: Equals<Refusal<typeof UseKey>, Reveals> = true;
+class KeyAuth extends RpcMiddleware.Service<KeyAuth>()("test/KeyAuth", {
+  error: BadKey,
+}) {}
+const WithKeyAuth = Rpc.make("WithKeyAuth").middleware(KeyAuth);
+export const revealedMiddlewareError: Equals<
+  Refusal<typeof WithKeyAuth>,
+  Reveals
+> = true;
+
+// In a payload it goes to the server, which is fine.
+const SaveKey = Rpc.make("SaveKey", { payload: { key: Key } });
+export const saveKey = server.action(SaveKey, ({ key }) =>
+  Effect.sync(() => void Redacted.value(key)),
+);
+
+// A plain schema sends one on purpose.
+const CreateKey = Rpc.make("CreateKey", { success: Schema.String });
+export const createKey = server.action(CreateKey, () =>
+  Effect.succeed(Redacted.value(Redacted.make("x"))),
+);
