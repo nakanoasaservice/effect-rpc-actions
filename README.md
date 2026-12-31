@@ -18,6 +18,7 @@ switch (result.error._tag) {
 ```
 
 - **Every failure is in the type.** The contract's errors, its middleware's errors and invalid input arrive as one union. Bugs do not: Next.js logs them and hides their message from the client, as it does for any action.
+- **Only what the contract declares is sent.** A handler can return a whole database row, and the other columns stay on the server. A result with a `Redacted` value [does not compile](#secrets).
 - **About 1 KB on the page.** The client reads plain values, so there is nothing to decode.
 - **Only the boundary.** Services, middleware, validation and errors are Effect's own. The same contract and handler also run in a test, or over HTTP.
 
@@ -437,7 +438,9 @@ Check in the action even if the page checks too, since anyone can call an action
 
 ## Secrets
 
-Keep API keys and other secrets in Effect's `Redacted`, and an action cannot send one to the browser by accident. A contract does not compile here when its `success` or `error`, or an error of its middleware, holds a `Redacted` value:
+An action sends only the fields that its contract declares. If a handler returns a user with a `passwordHash` that the `success` schema does not have, the browser does not get it.
+
+That leaves the secrets that a contract declares by mistake. Keep API keys and the like in Effect's `Redacted`, and the compiler finds them. A contract does not compile here when its `success` or `error`, or an error of its middleware, holds a `Redacted` value:
 
 ```ts
 export const GetSetting = Rpc.make("GetSetting", {
@@ -469,7 +472,9 @@ export const createKey = server.action(
 
 A payload may hold `Redacted` values. The handler then gets a password already wrapped, which keeps it out of logs.
 
-Only `Redacted` is noticed. A secret in a `Schema.String` or a `Schema.Unknown` is sent like any other value. The check is also only for actions: the same contract can still be served over HTTP, between two servers for example.
+Two things are still up to you. A secret that you put in a `Schema.String` is sent like any other text, and a `Schema.Unknown` or `Schema.Any` sends everything inside it.
+
+The check for `Redacted` is only for actions: the same contract can still be served over HTTP, between two servers for example.
 
 ## Redirects and work after the response
 
