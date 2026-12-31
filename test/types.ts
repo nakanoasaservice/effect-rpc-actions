@@ -18,6 +18,7 @@ import * as ActionClient from "../src/client-effect.ts";
 import type { Find } from "../src/find.ts";
 import type { ActionFn, InvalidInput } from "../src/index.ts";
 import * as ActionServer from "../src/server.ts";
+import type { InputName } from "../src/wire.ts";
 import {
   AuthLive,
   CreateTodo,
@@ -334,3 +335,192 @@ export const getLinked = server.action(
   Rpc.make("GetLinked", { success: LinkedSchema }),
   () => Effect.never,
 );
+
+// 19. `restore` cannot send a `Redacted` input back.
+type RestoresSecret =
+  "restore would send this Redacted input back to the browser as plain text. If it should, declare the plain schema and wrap the value in the handler";
+/** The reason `server.stateAction` gives for refusing `restore: [Name]`. */
+type RestoreRefusal<R extends Rpc.Any, Name extends InputName<R>> = Exclude<
+  keyof NonNullable<Parameters<typeof server.stateAction<R, Name>>[2]>,
+  "restore"
+>;
+const SignIn = Rpc.make("SignIn", {
+  payload: {
+    name: Schema.String,
+    password: Key,
+    pin: Schema.optionalKey(Key),
+    codes: Schema.Array(Key),
+    login: Schema.Struct({ user: Schema.String, password: Key }),
+  },
+});
+export const signIn = server.stateAction(SignIn, () => Effect.void, {
+  restore: ["name"],
+});
+// @ts-expect-error
+server.stateAction(SignIn, () => Effect.void, {
+  restore: ["name", "password"],
+});
+export const restoresPlain: Equals<
+  RestoreRefusal<typeof SignIn, "name">,
+  never
+> = true;
+export const restoresSecret: Equals<
+  RestoreRefusal<typeof SignIn, "name" | "password">,
+  RestoresSecret
+> = true;
+export const restoresOptional: Equals<
+  RestoreRefusal<typeof SignIn, "pin">,
+  RestoresSecret
+> = true;
+export const restoresList: Equals<
+  RestoreRefusal<typeof SignIn, "codes[]">,
+  RestoresSecret
+> = true;
+export const restoresPath: Equals<
+  RestoreRefusal<typeof SignIn, "login[password]">,
+  RestoresSecret
+> = true;
+export const restoresNextToSecret: Equals<
+  RestoreRefusal<typeof SignIn, "login[user]">,
+  never
+> = true;
+// A field may be secret in one member of a union only.
+const Connect = Rpc.make("Connect", {
+  payload: Schema.Union([
+    Schema.Struct({ by: Schema.Literal("key"), value: Key }),
+    Schema.Struct({
+      by: Schema.Literal("url"),
+      value: Schema.String,
+      note: Schema.String,
+    }),
+  ]),
+});
+export const restoresUnion: Equals<
+  RestoreRefusal<typeof Connect, "value">,
+  RestoresSecret
+> = true;
+export const restoresUnionPlain: Equals<
+  RestoreRefusal<typeof Connect, "by" | "note">,
+  never
+> = true;
+// The type does not say which field an input with another name becomes. It is
+// refused if any of the renamed fields is secret.
+const Renamed = Rpc.make("Renamed", {
+  payload: Schema.Struct({ name: Schema.String, password: Key }).pipe(
+    Schema.encodeKeys({ password: "pass_word" }),
+  ),
+});
+export const restoresRenamed: Equals<
+  RestoreRefusal<typeof Renamed, "pass_word">,
+  RestoresSecret
+> = true;
+export const restoresNextToRenamed: Equals<
+  RestoreRefusal<typeof Renamed, "name">,
+  never
+> = true;
+// So is a path into a value whose own keys are not the ones in the form.
+const Wrapped = Rpc.make("Wrapped", {
+  payload: {
+    set: Schema.ReadonlySet(Key),
+    map: Schema.ReadonlyMap(Schema.String, Key),
+    all: Schema.RedactedFromValue(Schema.Struct({ label: Schema.String })),
+    option: Schema.OptionFromNullOr(
+      Schema.Struct({ user: Schema.String, password: Key }),
+    ),
+  },
+});
+export const restoresInsideSecret: Equals<
+  RestoreRefusal<typeof Wrapped, "all[label]">,
+  RestoresSecret
+> = true;
+export const restoresInsideSet: Equals<
+  RestoreRefusal<typeof Wrapped, "set[]">,
+  RestoresSecret
+> = true;
+export const restoresInsideMap: Equals<
+  RestoreRefusal<typeof Wrapped, "map[0][1]">,
+  RestoresSecret
+> = true;
+export const restoresInsideOption: Equals<
+  RestoreRefusal<typeof Wrapped, "option[password]">,
+  RestoresSecret
+> = true;
+
+// 20. `restore` names inputs that exist, down to the last bracket.
+type NoSuchInput =
+  'The payload has no such input. A nested one is written "address[city]", and a list "topics[]"';
+interface Reply {
+  readonly text: string;
+  readonly replies: ReadonlyArray<Reply>;
+}
+declare const ReplySchema: Schema.Codec<Reply>;
+const Order = Rpc.make("Order", {
+  payload: {
+    name: Schema.String,
+    done: Schema.Boolean,
+    day: Schema.optionalKey(Schema.Date),
+    labels: Schema.ReadonlySet(Schema.String),
+    topics: Schema.Array(Schema.String),
+    range: Schema.Tuple([Schema.Int, Schema.Int]),
+    address: Schema.NullOr(Schema.Struct({ city: Schema.String })),
+    items: Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        tags: Schema.Array(Schema.String),
+      }),
+    ),
+    extra: Schema.Record(Schema.String, Schema.String),
+    other: Schema.Unknown,
+    reply: ReplySchema,
+  },
+});
+type OrderRefusal<Name extends InputName<typeof Order>> = RestoreRefusal<
+  typeof Order,
+  Name
+>;
+export const orderInputs: Equals<
+  OrderRefusal<
+    | "name"
+    | "done"
+    | "day"
+    | "labels[]"
+    | "topics[]"
+    | "topics[0]"
+    | "range[1]"
+    | "address[city]"
+    | "items[0][name]"
+    | "items[0][tags][]"
+    | "extra[anything]"
+    | "other[a][b]"
+    | "reply[replies][0][replies][1][text]"
+  >,
+  never
+> = true;
+export const misspelled: Equals<
+  OrderRefusal<"address[ctiy]">,
+  NoSuchInput
+> = true;
+export const misspelledInList: Equals<
+  OrderRefusal<"items[0][nmae]">,
+  NoSuchInput
+> = true;
+export const misspelledAmongOthers: Equals<
+  OrderRefusal<"name" | "address[ctiy]">,
+  NoSuchInput
+> = true;
+export const wholeStruct: Equals<OrderRefusal<"address">, NoSuchInput> = true;
+export const listWithoutBrackets: Equals<
+  OrderRefusal<"topics">,
+  NoSuchInput
+> = true;
+export const textAsList: Equals<OrderRefusal<"name[]">, NoSuchInput> = true;
+export const pastTheEnd: Equals<OrderRefusal<"range[2]">, NoSuchInput> = true;
+export const textAfterBracket: Equals<
+  OrderRefusal<"address[x]city]">,
+  NoSuchInput
+> = true;
+// Effect reads dots too. One way to write a name keeps the form and `restore` alike.
+// @ts-expect-error
+server.stateAction(Order, () => Effect.void, { restore: ["address.city"] });
+// @ts-expect-error
+server.stateAction(Order, () => Effect.void, { restore: ["items[0].name"] });

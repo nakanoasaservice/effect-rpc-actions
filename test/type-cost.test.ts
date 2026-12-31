@@ -27,14 +27,22 @@ const instantiations = (project: string): number => {
 };
 
 /**
- * About a fifth above the cost when this was written. If a change needs more,
- * raise it in the same commit, so that a reviewer sees it.
+ * The most each may cost: about a fifth above what it was when this was written.
+ * If a change needs more, raise it in the same commit, so that a reviewer sees it.
+ *
+ * The first program uses the second one, whose cost is left out. That is mostly
+ * Effect's own types, which its releases may change.
  */
-const limit = 17_500;
-
-test("the types of an action are cheap to check", () => {
-  // Leaves out what Effect's own types cost, which its releases may change.
-  const cost = instantiations("actions") - instantiations("contracts");
-  expect(cost).toBeGreaterThan(0);
-  expect(cost).toBeLessThanOrEqual(limit);
-}, 60_000);
+test.each([
+  { what: "an action", uses: "actions", declares: "contracts", limit: 17_500 },
+  // Listing every name an input may have, to look one up, costs millions here.
+  { what: "restore", uses: "restore", declares: "forms", limit: 19_000 },
+])(
+  "the types of $what are cheap to check",
+  ({ uses, declares, limit }) => {
+    const cost = instantiations(uses) - instantiations(declares);
+    expect(cost).toBeGreaterThan(0);
+    expect(cost).toBeLessThanOrEqual(limit);
+  },
+  60_000,
+);
