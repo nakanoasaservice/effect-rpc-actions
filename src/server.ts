@@ -1,11 +1,10 @@
 import "server-only";
 import { Cause, Context, Effect, Exit, Schema } from "effect";
-import type { Redacted, Scope } from "effect";
+import type { Scope } from "effect";
 import { Headers } from "effect/http";
 import { headers as nextHeaders } from "next/headers";
 import { redirect, unstable_rethrow as rethrow } from "next/navigation";
 import { after as nextAfter } from "next/server";
-import type { Unsafe } from "./client.ts";
 import { applyMiddleware, schemasOf } from "./contract.ts";
 import type {
   AnyContract,
@@ -20,6 +19,7 @@ import type {
   Success,
   SuccessEncoded,
 } from "./contract.ts";
+import type { Find } from "./find.ts";
 import { sessions } from "./services.ts";
 import type { Services, Session } from "./services.ts";
 import { parseOptions, toInvalidInput, wireCodec } from "./wire.ts";
@@ -105,35 +105,15 @@ export type Handler<R extends AnyContract, RR> = (
   RR | Provided<R> | ActionRequest | Scope.Scope
 >;
 
+// One `Find` for each. In a union, an `unknown` success would hide the error.
 type NotSerializable<R extends AnyContract> =
-  | Unsafe<PayloadEncoded<R>>
-  | Unsafe<SuccessEncoded<R>>
-  | Unsafe<ActionErrorEncoded<R>>;
+  | Find<PayloadEncoded<R>, "unsendable">
+  | Find<SuccessEncoded<R>, "unsendable">
+  | Find<ActionErrorEncoded<R>, "unsendable">;
 
-/** The `Redacted` values in `T`, or `never`. `Seen` is as in `Unsafe`. */
-type RedactedIn<T, Seen = never> = 0 extends 1 & T
-  ? never // `any` cannot be checked
-  : T extends Redacted.Redacted<unknown>
-    ? T
-    : T extends Seen
-      ? never
-      : T extends ReadonlyMap<infer K, infer V>
-        ? RedactedIn<K, Seen | T> | RedactedIn<V, Seen | T>
-        : T extends ReadonlySet<infer V> | ReadonlyArray<infer V>
-          ? RedactedIn<V, Seen | T>
-          : T extends object
-            ? {
-                [K in keyof T & string]-?: RedactedIn<T[K], Seen | T>;
-              }[keyof T & string]
-            : never;
-
-/**
- * The `Redacted` values in a contract's result. Encoding unwraps them, and
- * nothing in the `Encoded` type tells that it did.
- */
-type Revealed<R extends AnyContract> = RedactedIn<
-  Success<R> | ContractError<R>
->;
+type Revealed<R extends AnyContract> =
+  | Find<Success<R>, "redacted">
+  | Find<ContractError<R>, "redacted">;
 
 type MissingServices<R extends AnyContract, RR> = Exclude<
   Required<R>,

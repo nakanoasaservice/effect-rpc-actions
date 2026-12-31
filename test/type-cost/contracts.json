@@ -1,0 +1,1 @@
+{ "extends": "../../tsconfig.json", "files": ["contracts.ts"], "include": [] }
