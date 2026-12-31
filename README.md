@@ -307,7 +307,9 @@ The result is dropped, so a contract with an `error` or a `success` does not com
 
 ### Keeping what the user typed
 
-React clears a form after every action. The `restore` option of `stateAction` names the inputs whose text a failure sends back in `values`. Nothing else is sent, so a password stays out unless you name it. The names are checked against the contract, and one whose field holds a `Redacted` value [does not compile](#secrets).
+React clears a form after every action. The `restore` option of `stateAction` names the inputs whose text a failure sends back in `values`. Nothing else is sent, so a password stays out unless you name it.
+
+Each name in `restore` must be the `name` of the input, letter for letter. The compiler checks it against the contract: `address[ctiy]` does not compile, nor does `topics` for a list, which needs `topics[]`. An input that becomes a `Redacted` value [is refused too](#secrets).
 
 `values` has the same names. One that ends in `[]` holds a list. The others hold text, so a checked box is `values?.done === "true"`. In a form that edits something, fall back to what is saved: `defaultValue={values?.title ?? todo.title}`.
 
@@ -317,12 +319,15 @@ React resets a `<select>` to the default it had when it was first rendered. Give
 
 A form sends text. The contract's payload schema turns it into numbers, booleans, dates and so on.
 
-| Payload                               | Input                           |
-| ------------------------------------- | ------------------------------- |
-| `title: Schema.String`                | `name="title"`                  |
-| `address: Schema.Struct({ city: … })` | `name="address[city]"`          |
-| `topics: Schema.Array(Schema.String)` | `name="topics[]"` on each input |
-| `done: Schema.Boolean`                | `name="done" value="true"`      |
+| Payload                                           | Input                           |
+| ------------------------------------------------- | ------------------------------- |
+| `title: Schema.String`                            | `name="title"`                  |
+| `address: Schema.Struct({ city: … })`             | `name="address[city]"`          |
+| `topics: Schema.Array(Schema.String)`             | `name="topics[]"` on each input |
+| `items: Schema.Array(Schema.Struct({ name: … }))` | `name="items[0][name]"`         |
+| `done: Schema.Boolean`                            | `name="done" value="true"`      |
+
+Use brackets, not dots. Effect also reads `address.city`, but `restore` does not take it.
 
 Text arrives as it was typed, and an empty field as `""`. `Schema.Trim` removes the spaces around it. (`Schema.Trimmed` only refuses them.)
 
@@ -470,7 +475,7 @@ export const createKey = server.action(
 );
 ```
 
-A payload may hold `Redacted` values. The handler then gets a password already wrapped, which keeps it out of logs. And `restore` cannot name that field, or an input inside it, so a failure does not send the password back:
+A payload may hold `Redacted` values. The handler then gets a password already wrapped, which keeps it out of logs. And `restore` cannot name that input, so a failure does not send the password back:
 
 ```ts
 export const SignIn = Rpc.make("SignIn", {

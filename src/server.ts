@@ -20,6 +20,7 @@ import type {
   SuccessEncoded,
 } from "./contract.ts";
 import type { Find } from "./find.ts";
+import type { Missing, Secret } from "./names.ts";
 import { sessions } from "./services.ts";
 import type { Services, Session } from "./services.ts";
 import { parseOptions, toInvalidInput, wireCodec } from "./wire.ts";
@@ -161,44 +162,25 @@ export type NoResult<R extends AnyContract> = [
         | SuccessEncoded<R>;
     };
 
-/** The field of the payload that an input belongs to, as in `InputName`. */
-type FieldOf<Name> = Name extends
-  | `${infer Field}[${string}`
-  | `${infer Field}.${string}`
-  ? Field
-  : Name;
-
-type KeyOf<T> = T extends unknown ? keyof T : never;
-
 /**
- * What the input becomes. `Schema.encodeKeys` can give a field another name in
- * the form. The types do not say which, so that is any of the renamed fields.
- */
-type Decoded<P, Encoded, Field> = P extends unknown
-  ? Field extends keyof P
-    ? P[Field]
-    : P[Exclude<keyof P, KeyOf<Encoded>>]
-  : never;
-
-type RestoredSecret<R extends AnyContract, Name> = Name extends unknown
-  ? [
-      Find<Decoded<Payload<R>, PayloadEncoded<R>, FieldOf<Name>>, "redacted">,
-    ] extends [never]
-    ? never
-    : Name
-  : never;
-
-/**
- * `unknown` when `restore` names no secret. Otherwise the reason, as in
+ * `unknown` when `restore` may name these inputs. Otherwise the reason, as in
  * `Servable`.
  */
 export type Restorable<R extends AnyContract, Name extends string> = [
-  RestoredSecret<R, Name>,
+  Missing<PayloadEncoded<R>, Name>,
 ] extends [never]
-  ? unknown
+  ? [Secret<Payload<R>, PayloadEncoded<R>, Name>] extends [never]
+    ? unknown
+    : {
+        "restore would send this Redacted input back to the browser as plain text. If it should, declare the plain schema and wrap the value in the handler": Secret<
+          Payload<R>,
+          PayloadEncoded<R>,
+          Name
+        >;
+      }
   : {
-      "restore would send this Redacted input back to the browser as plain text. If it should, declare the plain schema and wrap the value in the handler": RestoredSecret<
-        R,
+      'The payload has no such input. A nested one is written "address[city]", and a list "topics[]"': Missing<
+        PayloadEncoded<R>,
         Name
       >;
     };
@@ -240,6 +222,8 @@ export interface StateActionOptions<Name extends string> {
    *
    * Only the inputs named here are sent. Leave out passwords and other secrets.
    * One that the payload declares as `Redacted` does not compile here.
+   *
+   * Each must be the `name` of the input in the form, letter for letter.
    */
   readonly restore?: ReadonlyArray<Name>;
 }

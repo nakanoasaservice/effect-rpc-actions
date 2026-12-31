@@ -436,6 +436,65 @@ describe("stateAction with restore", () => {
     expect(wire).toHaveProperty("values", { "topics[]": [] });
   });
 
+  // The types read a name on their own. Effect has to read it the same way.
+  test("Effect reads the names that the types accept", async () => {
+    const inputs = {
+      "address[city]": "Tokyo",
+      "range[0]": "1",
+      "range[1]": "2",
+      "items[0][name]": "pen",
+      "items[0][tags][]": "blue",
+      "items[1][name]": "ink",
+      "extra[note]": "hi",
+      "labels[]": "new",
+    } as const;
+    const names = Object.keys(inputs) as Array<keyof typeof inputs>;
+    const payloads: Array<unknown> = [];
+    const order = server.stateAction(
+      Rpc.make("Order", {
+        payload: {
+          address: Schema.Struct({ city: Schema.String }),
+          range: Schema.Tuple([Schema.Int, Schema.Int]),
+          items: Schema.Array(
+            Schema.Struct({
+              name: Schema.String,
+              tags: Schema.Array(Schema.String).pipe(
+                Schema.withDecodingDefaultKey(Effect.succeed([])),
+              ),
+            }),
+          ),
+          extra: Schema.Record(Schema.String, Schema.String),
+          labels: Schema.ReadonlySet(Schema.String),
+        },
+        error: Schema.Struct({ _tag: Schema.tag("SoldOut") }),
+      }),
+      (payload) => {
+        payloads.push(payload);
+        return Effect.fail({ _tag: "SoldOut" as const });
+      },
+      { restore: names },
+    );
+
+    const wire = await order(null, formData(inputs));
+    expect(payloads).toEqual([
+      {
+        address: { city: "Tokyo" },
+        range: [1, 2],
+        items: [
+          { name: "pen", tags: ["blue"] },
+          { name: "ink", tags: [] },
+        ],
+        extra: { note: "hi" },
+        labels: new Set(["new"]),
+      },
+    ]);
+    expect(wire).toHaveProperty("values", {
+      ...inputs,
+      "items[0][tags][]": ["blue"],
+      "labels[]": ["new"],
+    });
+  });
+
   test("a Redacted input reaches the handler wrapped, and is not sent back", async () => {
     const passwords: Array<Redacted.Redacted> = [];
     const signIn = server.stateAction(

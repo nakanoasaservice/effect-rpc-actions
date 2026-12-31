@@ -1,7 +1,7 @@
 /** Finds what an action must not send, in the types of its contract. */
 import type { Redacted } from "effect";
 
-type Plain =
+export type Plain =
   | null
   | undefined
   | void

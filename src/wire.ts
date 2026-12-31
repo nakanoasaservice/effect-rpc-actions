@@ -90,10 +90,13 @@ type FieldName<P> = P extends unknown ? Extract<keyof P, string> : never;
 /**
  * The names a form may give the inputs of a contract: a field of the payload,
  * and optionally a path into it, as in `"tags[]"` or `"address[city]"`.
+ *
+ * It does not say which paths exist. Listing them all takes exponential time for
+ * types that refer to each other, so `names.ts` follows the ones that are used.
  */
 export type InputName<R extends AnyContract> =
   FieldName<PayloadEncoded<R>> extends infer Field extends string
-    ? Field | `${Field}[${string}]` | `${Field}.${string}`
+    ? Field | `${Field}[${string}]`
     : never;
 
 /**
