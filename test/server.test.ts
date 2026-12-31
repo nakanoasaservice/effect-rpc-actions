@@ -4,6 +4,7 @@ import {
   Effect,
   Layer,
   ManagedRuntime,
+  Redacted,
   Schema,
   Semaphore,
 } from "effect";
@@ -433,6 +434,39 @@ describe("stateAction with restore", () => {
     data.append("name", new File(["x"], "x.txt"));
     const wire = await signUp(null, data);
     expect(wire).toHaveProperty("values", { "topics[]": [] });
+  });
+
+  test("a Redacted input reaches the handler wrapped, and is not sent back", async () => {
+    const passwords: Array<Redacted.Redacted> = [];
+    const signIn = server.stateAction(
+      Rpc.make("SignIn", {
+        payload: {
+          name: Schema.String,
+          password: Schema.RedactedFromValue(
+            Schema.String.check(Schema.isMinLength(8)),
+          ),
+        },
+        error: Schema.Struct({ _tag: Schema.tag("Refused") }),
+      }),
+      ({ password }) => {
+        passwords.push(password);
+        return Effect.fail({ _tag: "Refused" as const });
+      },
+      { restore: ["name"] },
+    );
+
+    const refused = await signIn(null, form("alice", "long enough", []));
+    expect(refused).toEqual({
+      _tag: "Failure",
+      error: { _tag: "Refused" },
+      values: { name: "alice" },
+    });
+    expect(passwords.map(Redacted.value)).toEqual(["long enough"]);
+
+    // The messages about invalid input do not repeat it either.
+    const invalid = await signIn(null, form("alice", "hunter2", []));
+    expect(invalid).toMatchObject({ error: { _tag: "InvalidInput" } });
+    expect(JSON.stringify(invalid)).not.toContain("hunter2");
   });
 });
 

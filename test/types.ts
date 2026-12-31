@@ -18,6 +18,7 @@ import * as ActionClient from "../src/client-effect.ts";
 import type { Find } from "../src/find.ts";
 import type { ActionFn, InvalidInput } from "../src/index.ts";
 import * as ActionServer from "../src/server.ts";
+import type { InputName } from "../src/wire.ts";
 import {
   AuthLive,
   CreateTodo,
@@ -334,3 +335,87 @@ export const getLinked = server.action(
   Rpc.make("GetLinked", { success: LinkedSchema }),
   () => Effect.never,
 );
+
+// 19. `restore` cannot send a `Redacted` input back.
+type RestoresSecret =
+  "restore would send this Redacted input back to the browser as plain text. If it should, declare the plain schema and wrap the value in the handler";
+/** The reason `server.stateAction` gives for refusing `restore: [Name]`. */
+type RestoreRefusal<R extends Rpc.Any, Name extends InputName<R>> = Exclude<
+  keyof NonNullable<Parameters<typeof server.stateAction<R, Name>>[2]>,
+  "restore"
+>;
+const SignIn = Rpc.make("SignIn", {
+  payload: {
+    name: Schema.String,
+    password: Key,
+    pin: Schema.optionalKey(Key),
+    codes: Schema.Array(Key),
+    login: Schema.Struct({ user: Schema.String, password: Key }),
+  },
+});
+export const signIn = server.stateAction(SignIn, () => Effect.void, {
+  restore: ["name"],
+});
+// @ts-expect-error
+server.stateAction(SignIn, () => Effect.void, {
+  restore: ["name", "password"],
+});
+export const restoresPlain: Equals<
+  RestoreRefusal<typeof SignIn, "name">,
+  never
+> = true;
+export const restoresSecret: Equals<
+  RestoreRefusal<typeof SignIn, "name" | "password">,
+  RestoresSecret
+> = true;
+export const restoresOptional: Equals<
+  RestoreRefusal<typeof SignIn, "pin">,
+  RestoresSecret
+> = true;
+export const restoresList: Equals<
+  RestoreRefusal<typeof SignIn, "codes[]">,
+  RestoresSecret
+> = true;
+// A path is refused for anything in its field.
+export const restoresPath: Equals<
+  RestoreRefusal<typeof SignIn, "login[password]" | "login.password">,
+  RestoresSecret
+> = true;
+export const restoresNextToSecret: Equals<
+  RestoreRefusal<typeof SignIn, "login[user]">,
+  RestoresSecret
+> = true;
+// A field may be secret in one member of a union only.
+const Connect = Rpc.make("Connect", {
+  payload: Schema.Union([
+    Schema.Struct({ by: Schema.Literal("key"), value: Key }),
+    Schema.Struct({
+      by: Schema.Literal("url"),
+      value: Schema.String,
+      note: Schema.String,
+    }),
+  ]),
+});
+export const restoresUnion: Equals<
+  RestoreRefusal<typeof Connect, "value">,
+  RestoresSecret
+> = true;
+export const restoresUnionPlain: Equals<
+  RestoreRefusal<typeof Connect, "by" | "note">,
+  never
+> = true;
+// The type does not say which field an input with another name becomes. It is
+// refused if any of the renamed fields is secret.
+const Renamed = Rpc.make("Renamed", {
+  payload: Schema.Struct({ name: Schema.String, password: Key }).pipe(
+    Schema.encodeKeys({ password: "pass_word" }),
+  ),
+});
+export const restoresRenamed: Equals<
+  RestoreRefusal<typeof Renamed, "pass_word">,
+  RestoresSecret
+> = true;
+export const restoresNextToRenamed: Equals<
+  RestoreRefusal<typeof Renamed, "name">,
+  never
+> = true;

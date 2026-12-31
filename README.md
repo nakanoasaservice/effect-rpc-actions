@@ -307,7 +307,7 @@ The result is dropped, so a contract with an `error` or a `success` does not com
 
 ### Keeping what the user typed
 
-React clears a form after every action. The `restore` option of `stateAction` names the inputs whose text a failure sends back in `values`. Nothing else is sent, so a password stays out unless you name it. The names are checked against the contract.
+React clears a form after every action. The `restore` option of `stateAction` names the inputs whose text a failure sends back in `values`. Nothing else is sent, so a password stays out unless you name it. The names are checked against the contract, and one whose field holds a `Redacted` value [does not compile](#secrets).
 
 `values` has the same names. One that ends in `[]` holds a list. The others hold text, so a checked box is `values?.done === "true"`. In a form that edits something, fall back to what is saved: `defaultValue={values?.title ?? todo.title}`.
 
@@ -470,7 +470,22 @@ export const createKey = server.action(
 );
 ```
 
-A payload may hold `Redacted` values. The handler then gets a password already wrapped, which keeps it out of logs.
+A payload may hold `Redacted` values. The handler then gets a password already wrapped, which keeps it out of logs. And `restore` cannot name that field, or an input inside it, so a failure does not send the password back:
+
+```ts
+export const SignIn = Rpc.make("SignIn", {
+  payload: {
+    email: Schema.String,
+    password: Schema.RedactedFromValue(Schema.String),
+  },
+});
+
+export const signIn = server.stateAction(SignIn, handler, {
+  restore: ["email", "password"], // Refused
+});
+```
+
+To keep such an input anyway, declare the plain schema and wrap the value in the handler with `Redacted.make(...)`.
 
 Two things are still up to you. A secret that you put in a `Schema.String` is sent like any other text, and a `Schema.Unknown` or `Schema.Any` sends everything inside it.
 
