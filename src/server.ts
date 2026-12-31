@@ -1,6 +1,6 @@
 import "server-only";
 import { Cause, Context, Effect, Exit, Schema } from "effect";
-import type { Scope } from "effect";
+import type { Redacted, Scope } from "effect";
 import { Headers } from "effect/http";
 import { headers as nextHeaders } from "next/headers";
 import { redirect, unstable_rethrow as rethrow } from "next/navigation";
@@ -110,6 +110,31 @@ type NotSerializable<R extends AnyContract> =
   | Unsafe<SuccessEncoded<R>>
   | Unsafe<ActionErrorEncoded<R>>;
 
+/** The `Redacted` values in `T`, or `never`. `Seen` is as in `Unsafe`. */
+type RedactedIn<T, Seen = never> = 0 extends 1 & T
+  ? never // `any` cannot be checked
+  : T extends Redacted.Redacted<unknown>
+    ? T
+    : T extends Seen
+      ? never
+      : T extends ReadonlyMap<infer K, infer V>
+        ? RedactedIn<K, Seen | T> | RedactedIn<V, Seen | T>
+        : T extends ReadonlySet<infer V> | ReadonlyArray<infer V>
+          ? RedactedIn<V, Seen | T>
+          : T extends object
+            ? {
+                [K in keyof T & string]-?: RedactedIn<T[K], Seen | T>;
+              }[keyof T & string]
+            : never;
+
+/**
+ * The `Redacted` values in a contract's result. Encoding unwraps them, and
+ * nothing in the `Encoded` type tells that it did.
+ */
+type Revealed<R extends AnyContract> = RedactedIn<
+  Success<R> | ContractError<R>
+>;
+
 type MissingServices<R extends AnyContract, RR> = Exclude<
   Required<R>,
   RR | ActionRequest
@@ -123,16 +148,20 @@ export type Servable<R extends AnyContract, RR> =
   IsStream<R> extends true
     ? { "Server Actions cannot stream. Serve this contract over HTTP": never }
     : [ClientMiddleware<R>] extends [never]
-      ? [NotSerializable<R>] extends [never]
-        ? [MissingServices<R, RR>] extends [never]
-          ? unknown
-          : {
-              "Services missing from the runtime or layer": MissingServices<
-                R,
-                RR
-              >;
-            }
-        : { "React cannot serialize this Encoded type": NotSerializable<R> }
+      ? [Revealed<R>] extends [never]
+        ? [NotSerializable<R>] extends [never]
+          ? [MissingServices<R, RR>] extends [never]
+            ? unknown
+            : {
+                "Services missing from the runtime or layer": MissingServices<
+                  R,
+                  RR
+                >;
+              }
+          : { "React cannot serialize this Encoded type": NotSerializable<R> }
+        : {
+            "The browser would get this Redacted value as plain text. If it should, declare the plain schema and return Redacted.value(...)": Revealed<R>;
+          }
       : {
           "Client middleware (requiredForClient) is not supported": ClientMiddleware<R>;
         };

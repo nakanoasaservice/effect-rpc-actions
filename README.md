@@ -127,7 +127,7 @@ export const createTodo = server.action(
 );
 ```
 
-It does not compile when the handler uses a service the runtime lacks, fails with an error the contract does not declare, or returns something React cannot serialize.
+It does not compile when the handler uses a service the runtime lacks, fails with an error the contract does not declare, or returns something React cannot serialize. Nor does it when the result would [reveal a secret](#secrets).
 
 **4. Call it.** The types come from `createTodo`.
 
@@ -434,6 +434,42 @@ The middleware's error wins over invalid input, so a caller who is not signed in
 `cookies()` is the one from `next/headers`. It works in handlers too, also to set a cookie. For other headers, such as an IP address, the middleware has a second argument: `(effect, { headers }) => …`. Cookies in there are still encoded.
 
 Check in the action even if the page checks too, since anyone can call an action. And do not redirect visitors away from a page with a form because they are signed out: without JavaScript, the page renders again after the action, and the redirect discards what they typed. Show a link to sign in instead.
+
+## Secrets
+
+Keep API keys and other secrets in Effect's `Redacted`, and an action cannot send one to the browser by accident. A contract does not compile here when its `success` or `error`, or an error of its middleware, holds a `Redacted` value:
+
+```ts
+export const GetSetting = Rpc.make("GetSetting", {
+  success: Schema.Struct({
+    model: Schema.String,
+    apiKey: Schema.RedactedFromValue(Schema.String), // Refused
+  }),
+});
+```
+
+Encoding unwraps the value, so the browser would get plain text. Most pages only need to know that there is a key: send `hasApiKey: Schema.Boolean`.
+
+Some secrets are for the browser, such as a new API key that is shown once. Declare the plain schema, and unwrap the value in the handler, where a reviewer can see it:
+
+```ts
+export const CreateKey = Rpc.make("CreateKey", {
+  success: Schema.Struct({ apiKey: Schema.String }),
+});
+
+export const createKey = server.action(
+  CreateKey,
+  Effect.fn(function* () {
+    const keys = yield* ApiKeys;
+    const key = yield* keys.create;
+    return { apiKey: Redacted.value(key) };
+  }),
+);
+```
+
+A payload may hold `Redacted` values. The handler then gets a password already wrapped, which keeps it out of logs.
+
+Only `Redacted` is noticed. A secret in a `Schema.String` or a `Schema.Unknown` is sent like any other value. The check is also only for actions: the same contract can still be served over HTTP, between two servers for example.
 
 ## Redirects and work after the response
 
