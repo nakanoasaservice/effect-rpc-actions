@@ -15,7 +15,7 @@ import {
 import { Rpc, RpcMiddleware } from "effect/rpc";
 import { useActionState, type ComponentProps } from "react";
 import * as ActionClient from "../src/client-effect.ts";
-import type { Unsafe } from "../src/client.ts";
+import type { Find } from "../src/find.ts";
 import type { ActionFn, InvalidInput } from "../src/index.ts";
 import * as ActionServer from "../src/server.ts";
 import {
@@ -149,8 +149,11 @@ interface BadComment {
   readonly render: () => string;
   readonly replies: ReadonlyArray<BadComment>;
 }
-export const recursive: Equals<Unsafe<Comment>, never> = true;
-export const recursiveBad: Equals<Unsafe<BadComment>, () => string> = true;
+export const recursive: Equals<Find<Comment, "unsendable">, never> = true;
+export const recursiveBad: Equals<
+  Find<BadComment, "unsendable">,
+  () => string
+> = true;
 const Comment = Schema.Struct({
   text: Schema.String,
   replies: Schema.Array(Schema.suspend((): Schema.Codec<Comment> => Comment)),
@@ -288,4 +291,46 @@ export const saveKey = server.action(SaveKey, ({ key }) =>
 const CreateKey = Rpc.make("CreateKey", { success: Schema.String });
 export const createKey = server.action(CreateKey, () =>
   Effect.succeed(Redacted.value(Redacted.make("x"))),
+);
+
+// 17. Nothing hides a `Redacted` value: not depth, not a parent of the same
+// shape, not an `unknown` next to it.
+const inList = <S extends Schema.Top>(schema: S) =>
+  Schema.Struct({ items: Schema.Array(schema) });
+const Deep = Rpc.make("Deep", {
+  success: inList(inList(inList(inList(inList(Key))))),
+});
+export const revealedDeep: Equals<Refusal<typeof Deep>, Reveals> = true;
+const LikeParent = Rpc.make("LikeParent", {
+  success: Schema.Struct({
+    id: Schema.Int,
+    child: Schema.NullOr(
+      Schema.Struct({ id: Schema.Int, child: Schema.Null, key: Key }),
+    ),
+  }),
+});
+export const revealedChild: Equals<Refusal<typeof LikeParent>, Reveals> = true;
+const Pair = Rpc.make("Pair", { success: Schema.Tuple([Schema.Any, Key]) });
+export const revealedPair: Equals<Refusal<typeof Pair>, Reveals> = true;
+const UnknownSuccess = Rpc.make("UnknownSuccess", {
+  success: Schema.Unknown,
+  error: BadKey,
+});
+export const revealedNextToUnknown: Equals<
+  Refusal<typeof UnknownSuccess>,
+  Reveals
+> = true;
+
+// 18. Types that refer to each other do not slow the compiler down. It would
+// give up here if it followed every path through them.
+type Name = `${"a" | "b" | "c" | "d"}${1 | 2 | 3 | 4}`;
+interface Linked<N extends Name> {
+  readonly name: N;
+  readonly links: { readonly [M in Exclude<Name, N>]: Linked<M> | null };
+}
+export const linked: Equals<Find<Linked<"a1">, "unsendable">, never> = true;
+declare const LinkedSchema: Schema.Codec<Linked<"a1">>;
+export const getLinked = server.action(
+  Rpc.make("GetLinked", { success: LinkedSchema }),
+  () => Effect.never,
 );
