@@ -76,6 +76,45 @@ describe("results", () => {
     });
   });
 
+  test("only the fields that the contract declares are sent", async () => {
+    const User = Schema.Struct({ id: Schema.Int });
+    class Locked extends Schema.TaggedError<Locked>()("Locked", {
+      id: Schema.Int,
+    }) {}
+    const GetTeam = Rpc.make("GetTeam", {
+      payload: { locked: Schema.Boolean },
+      success: Schema.Struct({
+        owner: User,
+        members: Schema.Array(User),
+        byName: Schema.ReadonlyMap(Schema.String, User),
+      }),
+      error: Locked,
+    });
+    const row = { id: 1, passwordHash: "secret" };
+    const getTeam = server.action(GetTeam, ({ locked }) =>
+      locked
+        ? Effect.fail(Object.assign(new Locked({ id: 1 }), row))
+        : Effect.succeed({
+            ...row,
+            owner: row,
+            members: [row],
+            byName: new Map([["alice", row]]),
+          }),
+    );
+    expect(await getTeam({ locked: false })).toEqual({
+      _tag: "Success",
+      value: {
+        owner: { id: 1 },
+        members: [{ id: 1 }],
+        byName: new Map([["alice", { id: 1 }]]),
+      },
+    });
+    expect(await getTeam({ locked: true })).toEqual({
+      _tag: "Failure",
+      error: { _tag: "Locked", id: 1 },
+    });
+  });
+
   test("invalid input is returned as InvalidInput", async () => {
     const wire = await as("alice", () => createTodo({ title: "x" }));
     expect(wire).toEqual({
