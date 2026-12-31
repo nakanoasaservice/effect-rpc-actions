@@ -37,6 +37,10 @@ export const installExample = async (
   const manifest = join(app, "package.json");
   const pkg = JSON.parse(readFileSync(manifest, "utf8"));
   pkg.dependencies["@nakanoaas/effect-rpc-actions"] = `file:${tarball}`;
+  // Without a version here, Vite+ asks the registry for the latest pnpm each time.
+  pkg.packageManager = JSON.parse(
+    readFileSync(join(root, "package.json"), "utf8"),
+  ).packageManager;
 
   // Brings the version catalog that the example's package.json refers to.
   let workspace = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
